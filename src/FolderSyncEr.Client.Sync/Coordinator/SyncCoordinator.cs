@@ -521,6 +521,28 @@ public sealed class SyncCoordinator : IDisposable
         if (_guardedDb == null || _currentSnapshot == null || _localStorage == null)
             return;
 
+        // Clear or reset previously failed SyncState entries so SharpSync retries them on this run
+        // instead of skipping them because LocalHash/LocalModified match the errored row.
+        var allStates = await _guardedDb.GetAllSyncStatesAsync(cancellationToken);
+        foreach (var state in allStates)
+        {
+            if (state.Status == SyncStatus.Error)
+            {
+                if (string.IsNullOrEmpty(state.ETag))
+                {
+                    _logger.LogInformation("Clearing failed untracked SyncState for '{Path}' so it retries.", state.Path);
+                    await _guardedDb.DeleteSyncStateAsync(state.Path, cancellationToken);
+                }
+                else
+                {
+                    _logger.LogInformation("Resetting failed SyncState for '{Path}' back to last synced baseline (v{ETag}) so it retries.", state.Path, state.ETag);
+                    state.Status = SyncStatus.Synced;
+                    state.ErrorMessage = null;
+                    await _guardedDb.UpdateSyncStateAsync(state, cancellationToken);
+                }
+            }
+        }
+
         var remoteItems = _currentSnapshot.GetAllItems();
         foreach (var remote in remoteItems)
         {
@@ -552,9 +574,9 @@ public sealed class SyncCoordinator : IDisposable
             var localHash = await _localStorage.ComputeHashAsync(normPath, cancellationToken);
             var remoteHash = HashConverter.HexToBase64(remote.Sha256) ?? string.Empty;
 
+            var existingState = await _guardedDb.GetSyncStateAsync(normPath, cancellationToken);
             if (string.Equals(localHash, remoteHash, StringComparison.OrdinalIgnoreCase))
             {
-                var existingState = await _guardedDb.GetSyncStateAsync(normPath, cancellationToken);
                 if (existingState == null || existingState.Status != SyncStatus.Synced)
                 {
                     _logger.LogInformation("Seeding pass: matched identical file '{Path}'", normPath);
@@ -575,6 +597,29 @@ public sealed class SyncCoordinator : IDisposable
 
                     await _guardedDb.UpdateSyncStateAsync(seeded, cancellationToken);
                 }
+            }
+            else if (existingState == null)
+            {
+                // Both-new untracked file with DIFFERENT content: seed a divergent baseline state
+                // so SharpSync detects BothModified, fires ConflictDetected, and invokes PolicyConflictResolver
+                // instead of racing a parallel upload + download and silently overwriting data.
+                _logger.LogInformation("Seeding pass: detected divergent both-new file '{Path}'; priming conflict resolution.", normPath);
+                var conflictBaseline = new SyncState
+                {
+                    Path = normPath,
+                    IsDirectory = false,
+                    LocalHash = "__both_new_conflict__",
+                    RemoteHash = "__both_new_conflict__",
+                    LocalSize = -1,
+                    RemoteSize = -1,
+                    LocalModified = DateTime.UnixEpoch,
+                    RemoteModified = DateTime.UnixEpoch,
+                    LastSyncTime = DateTime.UnixEpoch,
+                    Status = SyncStatus.Synced,
+                    ETag = null
+                };
+
+                await _guardedDb.UpdateSyncStateAsync(conflictBaseline, cancellationToken);
             }
         }
     }

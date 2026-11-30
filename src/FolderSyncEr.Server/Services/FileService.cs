@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FolderSyncEr.Contracts;
 using FolderSyncEr.Server.Data;
 using Microsoft.EntityFrameworkCore;
@@ -6,10 +7,26 @@ namespace FolderSyncEr.Server.Services;
 
 public class FileService : IFileService
 {
+    // Serialize DB write operations per user so parallel client uploads/mkdirs (maxParallelism > 1)
+    // do not race on UserCounters (UNIQUE UserId) or Files (UNIQUE UserId+PathKey) in SQLite.
+    private static readonly ConcurrentDictionary<int, SemaphoreSlim> _userWriteLocks = new();
+
     private readonly ServerDbContext _db;
     private readonly IBlobStorageService _blobStorage;
     private readonly IConfiguration _config;
     private readonly ILogger<FileService> _logger;
+
+    private static async Task<IDisposable> AcquireUserWriteLockAsync(int userId, CancellationToken cancellationToken)
+    {
+        var sem = _userWriteLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await sem.WaitAsync(cancellationToken);
+        return new SemaphoreReleaser(sem);
+    }
+
+    private sealed class SemaphoreReleaser(SemaphoreSlim semaphore) : IDisposable
+    {
+        public void Dispose() => semaphore.Release();
+    }
 
     public FileService(
         ServerDbContext db,
@@ -141,6 +158,9 @@ public class FileService : IFileService
                     $"Hash mismatch: expected {cleanProvided}, computed {tempResult.ComputedSha256}", null, null);
             }
         }
+
+        // Serialize DB commit per user (stream temp upload above already ran in parallel)
+        using var userWriteLock = await AcquireUserWriteLockAsync(command.UserId, cancellationToken);
 
         // Start DB transaction for atomic commit and optimistic concurrency check
         await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
@@ -284,6 +304,8 @@ public class FileService : IFileService
         }
 
         var pathKey = PathRules.ToLookupKey(normalizedPath);
+        using var userWriteLock = await AcquireUserWriteLockAsync(userId, cancellationToken);
+
         var existing = await _db.Files.FirstOrDefaultAsync(f => f.UserId == userId && f.PathKey == pathKey, cancellationToken);
         if (existing != null)
         {
@@ -333,6 +355,8 @@ public class FileService : IFileService
 
     public async Task<DeleteFileResult> DeleteFileAsync(int userId, string fileId, string? ifMatchSha256, long? baseVersion, string? deviceId, CancellationToken cancellationToken)
     {
+        using var userWriteLock = await AcquireUserWriteLockAsync(userId, cancellationToken);
+
         var file = await _db.Files.FirstOrDefaultAsync(f => f.UserId == userId && f.Id == fileId, cancellationToken);
         if (file == null || file.IsDeleted)
         {
@@ -419,6 +443,8 @@ public class FileService : IFileService
         {
             return null;
         }
+
+        using var userWriteLock = await AcquireUserWriteLockAsync(userId, cancellationToken);
 
         var file = await _db.Files.FirstOrDefaultAsync(f => f.UserId == userId && f.PathKey == fromKey && !f.IsDeleted, cancellationToken);
         var prefix = fromKey + "/";
@@ -524,6 +550,8 @@ public class FileService : IFileService
 
     public async Task<FileRecord?> PatchLastModifiedAsync(int userId, string fileId, DateTime lastModifiedUtc, CancellationToken cancellationToken)
     {
+        using var userWriteLock = await AcquireUserWriteLockAsync(userId, cancellationToken);
+
         var file = await _db.Files.FirstOrDefaultAsync(f => f.UserId == userId && f.Id == fileId && !f.IsDeleted, cancellationToken);
         if (file == null) return null;
 

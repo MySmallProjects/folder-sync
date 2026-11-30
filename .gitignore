@@ -10,6 +10,7 @@
 # database
 src/FolderSyncEr.Server/foldersyncer.db*
 src/FolderSyncEr.Server/storage/*
+src/FolderSyncEr.Server/logs/*
 crash.log
 
 # Build results

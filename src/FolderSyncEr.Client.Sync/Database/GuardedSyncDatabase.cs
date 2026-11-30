@@ -23,6 +23,7 @@ public sealed class GuardedSyncDatabase : ISyncDatabase
     private readonly RunFailureRegistry _failureRegistry;
     private readonly RemoteSnapshot _snapshot;
     private readonly ILogger<GuardedSyncDatabase> _logger;
+    private readonly SemaphoreSlim _dbLock = new(1, 1);
 
     public GuardedSyncDatabase(
         ISyncDatabase inner,
@@ -41,49 +42,115 @@ public sealed class GuardedSyncDatabase : ISyncDatabase
         return _inner.InitializeAsync(cancellationToken);
     }
 
-    public Task<SyncState?> GetSyncStateAsync(string path, CancellationToken cancellationToken = default)
+    public async Task<SyncState?> GetSyncStateAsync(string path, CancellationToken cancellationToken = default)
     {
-        return _inner.GetSyncStateAsync(path, cancellationToken);
+        await _dbLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await _inner.GetSyncStateAsync(path, cancellationToken);
+        }
+        finally
+        {
+            _dbLock.Release();
+        }
     }
 
     public async Task UpdateSyncStateAsync(SyncState state, CancellationToken cancellationToken = default)
     {
         if (state == null) return;
 
-        // Mitigate R1: Check if this file failed during the current run
-        if (_failureRegistry.TryGetFailure(state.Path, out var failure) && failure != null)
+        await _dbLock.WaitAsync(cancellationToken);
+        try
         {
-            if (state.Status == SyncStatus.Synced)
-            {
-                _logger.LogWarning("Prevented marking '{Path}' as Synced due to recorded failure: {Error}", state.Path, failure.Message);
-                state.Status = SyncStatus.Error;
-                state.ErrorMessage = failure.Message;
-            }
-        }
-        else if (state.Status == SyncStatus.Synced)
-        {
-            // Stamp server version into ETag column for UI display
-            if (_snapshot.TryGetFileDto(state.Path, out var dto) && dto != null)
-            {
-                state.ETag = dto.Version.ToString();
-            }
-            else if (_snapshot.GetItem(state.Path) == null &&
-                     string.IsNullOrEmpty(state.LocalHash) &&
-                     string.IsNullOrEmpty(state.RemoteHash))
-            {
-                // Completed deletion: remove the state entry so a later server-side restore
-                // is detected as a new remote item and downloaded rather than re-deleted.
-                await _inner.DeleteSyncStateAsync(state.Path, cancellationToken);
-                return;
-            }
-        }
+            var existing = await _inner.GetSyncStateAsync(state.Path, cancellationToken);
 
-        await _inner.UpdateSyncStateAsync(state, cancellationToken);
+            // Prevent UNIQUE constraint failed: SyncStates.Path when SharpSync attempts to insert
+            // a state row for a path that already exists (e.g., concurrent first-time creation conflict).
+            if (existing != null && state.Id == 0)
+            {
+                state.Id = existing.Id;
+            }
+
+            // Mitigate R1: Check if this file failed during the current run
+            var hasFailure = _failureRegistry.TryGetFailure(state.Path, out var failure) && failure != null;
+            if (hasFailure || state.Status == SyncStatus.Error)
+            {
+                if (hasFailure && state.Status == SyncStatus.Synced)
+                {
+                    _logger.LogWarning("Prevented marking '{Path}' as Synced due to recorded failure: {Error}", state.Path, failure!.Message);
+                }
+
+                state.Status = SyncStatus.Error;
+                if (failure != null)
+                {
+                    state.ErrorMessage = failure.Message;
+                }
+
+                // Preserve the last known good Synced baseline so the next sync retries the local change
+                // instead of treating the failed upload's hash/mtime as already synced.
+                if (existing != null && existing.Status == SyncStatus.Synced)
+                {
+                    state.LocalHash = existing.LocalHash;
+                    state.RemoteHash = existing.RemoteHash;
+                    state.LocalModified = existing.LocalModified;
+                    state.RemoteModified = existing.RemoteModified;
+                    state.LocalSize = existing.LocalSize;
+                    state.RemoteSize = existing.RemoteSize;
+                    state.ETag = existing.ETag;
+                }
+                else if (existing == null)
+                {
+                    state.ETag = null;
+                }
+            }
+            else if (state.Status == SyncStatus.Synced)
+            {
+                // Stamp server version into ETag column for UI display
+                if (_snapshot.TryGetFileDto(state.Path, out var dto) && dto != null)
+                {
+                    state.ETag = dto.Version.ToString();
+                }
+                else if (_snapshot.GetItem(state.Path) == null &&
+                         string.IsNullOrEmpty(state.LocalHash) &&
+                         string.IsNullOrEmpty(state.RemoteHash))
+                {
+                    // Completed deletion: remove the state entry so a later server-side restore
+                    // is detected as a new remote item and downloaded rather than re-deleted.
+                    await _inner.DeleteSyncStateAsync(state.Path, cancellationToken);
+                    return;
+                }
+            }
+
+            try
+            {
+                await _inner.UpdateSyncStateAsync(state, cancellationToken);
+            }
+            catch (Exception ex) when (ex.Message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase))
+            {
+                // Fallback if inner SqliteSyncDatabase attempted INSERT instead of UPDATE on an existing Path
+                _logger.LogDebug(ex, "Replacing existing SyncState row for '{Path}' after UNIQUE constraint conflict.", state.Path);
+                await _inner.DeleteSyncStateAsync(state.Path, cancellationToken);
+                state.Id = 0;
+                await _inner.UpdateSyncStateAsync(state, cancellationToken);
+            }
+        }
+        finally
+        {
+            _dbLock.Release();
+        }
     }
 
-    public Task DeleteSyncStateAsync(string path, CancellationToken cancellationToken = default)
+    public async Task DeleteSyncStateAsync(string path, CancellationToken cancellationToken = default)
     {
-        return _inner.DeleteSyncStateAsync(path, cancellationToken);
+        await _dbLock.WaitAsync(cancellationToken);
+        try
+        {
+            await _inner.DeleteSyncStateAsync(path, cancellationToken);
+        }
+        finally
+        {
+            _dbLock.Release();
+        }
     }
 
     public Task<IEnumerable<SyncState>> GetAllSyncStatesAsync(CancellationToken cancellationToken = default)

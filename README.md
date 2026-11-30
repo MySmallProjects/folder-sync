@@ -285,10 +285,66 @@ To run with detailed test log output:
 dotnet test --logger "console;verbosity=normal"
 ```
 
-### Test Suites (157 Tests Total)
+### Test Suites (213 Tests Total)
 - **`FolderSyncEr.Server.IntegrationTests` (23 tests)**: Full ASP.NET Core Web API server tests against SQLite EF Core, verifying JWT auth, immediate device token revocation in validation pipeline, token rotation, device management & revocation, streaming uploads/downloads, atomic writes, optimistic concurrency, soft delete tombstones, and admin ZIP export.
-- **`FolderSyncEr.Client.Tests` (47 tests)**: Client platform and UI viewmodel tests verifying Activities feed persistence, deduplication, search filtering and relative time formatting (`ActivitiesViewModel`), Truncated Exponential Backoff with Jitter scheduling & formatting, multi-NIC network detection (`INetworkConnectivityService`), countdown UI indicators & state resets, OS secret stores (`ISecretStore`), daily rolling file logger (`ClientFileLoggerProvider`) with 30-day pruning, token management with 401 automatic single-flight token refresh and offline resilience, `FileListViewModel` (local/remote merge, badge logic, and descending local date sorting), `LogsViewModel` (filters & pagination), `ConflictPromptViewModel` (interactive resolution), `SettingsViewModel` (folder migration warning, URL persistence, `StartMinimized`, `settings.json` & log file links, and ZIP export), `ClientSettingsManager` (atomic JSON loading & saving), `LoginViewModel` (active devices list & remote device sign-out), and `ConnectionCheckViewModel` (explicit URL save & persistence).
+- **`FolderSyncEr.Client.Tests` (65 tests)**: Client platform and UI viewmodel tests verifying Activities feed persistence, deduplication, search filtering and relative time formatting (`ActivitiesViewModel`), Truncated Exponential Backoff with Jitter scheduling & formatting, multi-NIC network detection (`INetworkConnectivityService`), countdown UI indicators & state resets, OS secret stores (`ISecretStore`), daily rolling file logger (`ClientFileLoggerProvider`) with 30-day pruning, token management with 401 automatic single-flight token refresh and offline resilience, `FileListViewModel` (local/remote merge, badge logic, and descending local date sorting), `LogsViewModel` (filters & pagination), `ConflictPromptViewModel` (interactive resolution), `SettingsViewModel` (folder migration warning, URL persistence, `StartMinimized`, `settings.json` & log file links, and ZIP export), `ClientSettingsManager` (atomic JSON loading & saving), `LoginViewModel` (active devices list & remote device sign-out), and `ConnectionCheckViewModel` (explicit URL save & persistence).
 - **`FolderSyncEr.Client.Sync.Tests` (87 tests)**: SharpSync integration and hardening tests verifying `RestRemoteStorage`, `SafeLocalStorage` (atomic writes + trash recovery + hash cache + sharing violation resilience), `GuardedSyncDatabase` (R1 failure suppression + version tagging), `PolicyConflictResolver` (keep-both, newest-wins, prompt), `SyncCoordinator` (cooldown debounce, max wait ceiling, single-flight sync), and exhaustive cross-platform path validation rules (`PathRules`).
+- **`FolderSyncEr.EndToEndTests` (38 test cases across 35 scenarios)**: Full 2-client + 1-real-server end-to-end tests spinning up an in-process `FolderSyncEr.Server` (`WebApplicationFactory`) with two independent `SyncCoordinator` instances (`device-a`, `device-b`), per-client `FaultInjectionHandler` network fault simulation, and convergence assertions (SHA-256 integrity, folder tree parity, timestamps, server parity, and clean `.foldersyncer/tmp/`).
+
+### End-to-End Tests (`FolderSyncEr.EndToEndTests`)
+
+Run all End-to-End tests:
+
+```bash
+dotnet test tests/FolderSyncEr.EndToEndTests/FolderSyncEr.EndToEndTests.csproj
+```
+
+Run a specific category using `--filter "Category=<Name>"`:
+
+```bash
+dotnet test tests/FolderSyncEr.EndToEndTests/FolderSyncEr.EndToEndTests.csproj --filter "Category=NetworkFaults"
+dotnet test tests/FolderSyncEr.EndToEndTests/FolderSyncEr.EndToEndTests.csproj --filter "Category=Conflicts"
+```
+
+#### Test Coverage by Category
+
+| Category (`[Trait]`) | Test | Scenario |
+|---|---|---|
+| **`CoreSync`** | `T01_SingleFileCreate_AppearsOnClientB_WithIntegrityAndTimestamp` | Copy a file to Client A, sync A then B; verify SHA-256 integrity, size, and preserved timestamp on Client B. |
+| **`CoreSync`** | `T02_BidirectionalSync_BothClientsConvergeWithZeroConflicts` | Create `a.txt` on A and `b.txt` on B simultaneously; verify both converge with zero conflicts. |
+| **`CoreSync`** | `T03_FileModificationPropagation_LargerSmallerAndSameSizeEdits` | Edit a synced file on A (larger, smaller, and same-size different-content); verify updates propagate cleanly to B. |
+| **`CoreSync`** | `T04_FileDeletionPropagation_RemovesFromClientBAndTombstonesOnServer` | Delete a synced file on A; verify removal on B, retention in B's `.foldersyncer/trash/`, and server tombstone. |
+| **`CoreSync`** | `T05_FolderWithMultipleFiles_NestedTreeSyncsIntact` | Copy a 4-level nested folder tree with multiple files into A; verify exact directory structure and file integrity on B. |
+| **`CoreSync`** | `T06_EmptyFolders_SyncToClientBAndSurviveSubsequentSyncs` | Create top-level and nested empty folders on A; verify they sync to B and survive subsequent syncs. |
+| **`CoreSync`** | `T07_FileRenameAndMove_PropagatesCleanlyToClientB` | Rename a file in place and move a file across folders on A; verify old paths are removed and new paths appear intact on B. |
+| **`CoreSync`** | `T08_IdempotentConsecutiveSyncs_ZeroUploadsDownloadsConflictsOrErrors` | Run 3 back-to-back syncs with no changes; verify zero uploads, zero downloads, zero conflicts, and zero errors. |
+| **`FileTypesAndEdgeCases`** | `T09_DiverseFileTypes_AllSyncByteForByteIdentical` | Sync `.txt` (UTF-8 with/without BOM), `.json`, `.pdf`, `.png`, `.jpg`, `.docx`, `.xlsx`, `.zip`, `.sh`, extensionless `Makefile`, and dotfiles (`.env`, `.gitignore`); verify SHA-256 parity. |
+| **`FileTypesAndEdgeCases`** | `T10_ZeroByteFiles_CreateExpandAndTruncateBackToZero` | Sync a 0-byte file, expand it to non-empty, then truncate back to 0 bytes across both clients. |
+| **`FileTypesAndEdgeCases`** | `T11_LargeBinaryFile_StreamsWithProgressAndMatchesSha256` | Sync a 10 MB random binary file; verify streaming upload/download and SHA-256 integrity. |
+| **`FileTypesAndEdgeCases`** | `T12_SpecialCharactersAndUnicodeFilenames_SyncCleanly` | Sync filenames with spaces, parentheses, `#`, `%`, `&`, `+`, quotes, accented characters, CJK, and emoji. |
+| **`FileTypesAndEdgeCases`** | `T13_ExcludedAndTemporaryFiles_AreNotUploadedOrSynced` | Verify `.foldersyncer/**`, `*.tmp`, `*.swp`, `*.crswap`, `~*`, `.#*`, and `* (conflict *` are never uploaded or synced. |
+| **`FileTypesAndEdgeCases`** | `T14_InvalidPathHandling_DoesNotBlockValidFilesInSameBatch` | Verify a cross-platform invalid filename (trailing space) fails gracefully without blocking valid files in the same batch. |
+| **`NetworkFaults`** | `T15_MidUploadNetworkDrop_NoCorruptFileExposed_ResumesCleanlyOnReconnect` | Abort a 2 MB upload from Client A at ~30%; verify no partial/corrupt file is exposed to B and upload resumes intact on reconnect. |
+| **`NetworkFaults`** | `T16_MidDownloadNetworkDrop_NoHalfWrittenFile_ResumesCleanlyOnReconnect` | Abort a 2 MB download on Client B at ~25%; verify no half-written file or lingering temp file is left and download resumes intact. |
+| **`NetworkFaults`** | `T17_ServerUnavailableMidBatch_RemainingFilesRetryAndSucceedAfterReconnect` | Drop connection after 2 of 5 files upload; verify remaining 3 retry and converge after reconnect. |
+| **`NetworkFaults`** | `T18_Transient503Error_UnaffectedFilesSyncAndFailedFileRetriesNextRun` | Inject a one-shot HTTP 503 on one file; verify unaffected files still sync and the failed file retries and succeeds on the next run. |
+| **`NetworkFaults`** | `T19_AccessTokenExpiry_RefreshesSeamlesslyAndCompletesSync` | Force Client A's JWT access token to expire; verify `AuthHeaderHandler` refreshes transparently and sync completes. |
+| **`OfflineAndReconnect`** | `T20_OfflineMixedOperationsOnClientA_ReconnectSyncsExactFinalState` | Disconnect A, perform creates, deletes, edits, and delete-then-recreate offline, reconnect and sync; verify B matches A's exact final state. |
+| **`OfflineAndReconnect`** | `T21_OfflineOperationsOnBothClients_NonOverlappingPathsConvergeWithZeroConflicts` | Disconnect both A and B, mutate disjoint path sets on each, reconnect; verify full convergence with zero conflicts. |
+| **`OfflineAndReconnect`** | `T22_OfflineDeleteThenRecreateSamePath_SyncsNewContentWithoutDeleting` | Delete and recreate `doc.txt` with new content while offline on A; verify B receives the new file instead of deleting it. |
+| **`OfflineAndReconnect`** | `T23_OfflineFolderDeleteAndRecreate_ClientBConvergesToExactNewFiles` | Delete a 5-file folder and recreate it with 2 new files while offline on A; verify B converges to the exact 2 new files. |
+| **`Conflicts`** | `T24_TrueEditVsEditConflict_KeepBoth_FiresConflictEventAndPreservesBothVersions` | Divergent edits to `notes.txt` on A and B under `KeepBoth`; verify `ConflictDetected` fires, server version is kept, and local version is saved as a conflict copy. |
+| **`Conflicts`** | `T25_IdenticalConcurrentEdits_ProducesZeroConflictFiles` | Both A and B edit `same.txt` to identical content offline; verify SHA-256 comparison resolves as `Skip` with zero conflict files. |
+| **`Conflicts`** | `T26_NewestWinsPolicy_NewerTimestampWinsCleanlyAcrossBothClients` | Divergent edits under `NewestWins`; verify the newer UTC timestamp wins cleanly across both clients with no conflict copy. |
+| **`Conflicts`** | `T27_PromptPolicy_HonorsUserResolutionChoice` *(3 cases: `KeepLocal`, `KeepServer`, `KeepBoth`)* | Divergent edits under `Prompt`; verify `IConflictPromptHandler` is invoked and each resolution choice produces the expected state. |
+| **`Conflicts`** | `T28_ModifyVsDeleteConflict_PreservesEditedDataWithoutSilentLoss` *(2 cases: delete-first & modify-first)* | Client A edits a file while Client B deletes it (tested in both sync orders); verify A's edited content is never silently lost. |
+| **`Conflicts`** | `T29_ConcurrentFirstTimeCreation_SamePathDifferentContent_FiresConflictAndPreservesBoth` | Both A and B create `new.txt` for the first time with different content; verify conflict detection fires and both versions are preserved. |
+| **`TimingAndTimestamps`** | `T30_TimestampPreservation_ClientBPreservesOriginalModifiedUtc` | Set a historical UTC modified timestamp on A; verify Client B preserves it within ±2s. |
+| **`TimingAndTimestamps`** | `T31_RapidSameSizeEditWithinChangeDetectionWindow_DetectedByChecksumAndSynced` | Modify a synced file within 500ms keeping identical byte length (`aaaa` → `bbbb`); verify checksum detection catches and syncs it. |
+| **`TimingAndTimestamps`** | `T32_FileSystemWatcherDebounce_CoalescesBurstAndSyncsWithinMaxWait` | Write a burst of 20 files with background watcher enabled; verify debounce coalesces them into 1–5 runs and all 20 sync to B. |
+| **`TimingAndTimestamps`** | `T33_SingleFlightQueuing_FollowUpSyncRunsAutomaticallyAndPicksUpNewChange` | Trigger a second file write and sync while a sync is already in-flight; verify the queued follow-up pass runs automatically and syncs both files. |
+| **`TrashAndRestore`** | `T34_LocalTrashRetention_DeletedFilePreservedInClientBTrashFolder` | Delete a synced file on A; verify Client B moves its local copy into `.foldersyncer/trash/` with intact original content. |
+| **`TrashAndRestore`** | `T35_ServerTrashRestore_PropagatesRestoredFileToBothClients` | Delete a file on A, propagate to B, restore via `/api/trash/{id}/restore`; verify the next sync downloads the restored file intact to both A and B. |
 
 ### Integration Test Credentials
 The test suite in `FolderSyncEr.Server.IntegrationTests` configures a dedicated test admin account per test fixture:
