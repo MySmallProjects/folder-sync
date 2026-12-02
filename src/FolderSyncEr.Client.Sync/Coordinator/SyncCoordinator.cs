@@ -197,9 +197,16 @@ public sealed class SyncCoordinator : IDisposable
             });
         };
 
+        _conflictResolver.ConflictResolved += (s, details) =>
+        {
+            _activityService?.LogActivity(
+                $"Conflict on {details.Path} — {details.ResolutionAction}",
+                "Conflict",
+                conflictDetails: details);
+        };
+
         _engine.ConflictDetected += (s, e) =>
         {
-            _activityService?.LogActivity($"Conflict detected on {e.Path}", "Conflict");
             ConflictDetected?.Invoke(this, e);
         };
 
@@ -569,7 +576,28 @@ public sealed class SyncCoordinator : IDisposable
             }
 
             if (remote.IsDirectory)
+            {
+                var existingDirState = await _guardedDb.GetSyncStateAsync(normPath, cancellationToken);
+                if (existingDirState == null || existingDirState.Status != SyncStatus.Synced)
+                {
+                    _logger.LogDebug("Seeding pass: matched existing directory '{Path}'", normPath);
+                    var seededDir = new SyncState
+                    {
+                        Path = normPath,
+                        IsDirectory = true,
+                        LocalSize = 0,
+                        RemoteSize = 0,
+                        LocalModified = Directory.GetLastWriteTimeUtc(localFullPath),
+                        RemoteModified = remote.LastModifiedUtc,
+                        LastSyncTime = DateTime.UtcNow,
+                        Status = SyncStatus.Synced,
+                        ETag = remote.Version.ToString()
+                    };
+
+                    await _guardedDb.UpdateSyncStateAsync(seededDir, cancellationToken);
+                }
                 continue;
+            }
 
             var localHash = await _localStorage.ComputeHashAsync(normPath, cancellationToken);
             var remoteHash = HashConverter.HexToBase64(remote.Sha256) ?? string.Empty;

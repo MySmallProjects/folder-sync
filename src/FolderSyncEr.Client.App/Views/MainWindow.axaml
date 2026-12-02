@@ -345,11 +345,11 @@
                                                     <!-- Details button (Column 1) -->
                                                     <Button Grid.Column="1" Content="Details"
                                                             Command="{Binding OpenDetailsCommand}"
-                                                            IsVisible="{Binding HasSyncDetails}"
+                                                            IsVisible="{Binding HasDetails}"
                                                             Background="#1E3A8A" Foreground="#93C5FD" BorderBrush="#3B82F6" BorderThickness="1"
                                                             FontSize="11" FontWeight="SemiBold"
                                                             Padding="10,3" CornerRadius="5" Margin="12,0,4,0" VerticalAlignment="Center"
-                                                            ToolTip.Tip="View full sync details (uploaded, downloaded, and verified files)"/>
+                                                            ToolTip.Tip="View full sync or conflict details"/>
 
                                                     <!-- When (Column 2) with tooltip showing full timestamp -->
                                                     <TextBlock Grid.Column="2" Text="{Binding WhenText}"
@@ -1133,6 +1133,105 @@
                     <!-- Footer Action -->
                     <Button Grid.Row="3" Content="Close"
                             Command="{Binding CloseSyncDetailsCommand}"
+                            Background="#374151" Foreground="White" FontWeight="SemiBold"
+                            Padding="20,8" CornerRadius="6" HorizontalAlignment="Right"/>
+                </Grid>
+            </Border>
+        </Border>
+
+        <!-- Conflict Details Dialog Modal Overlay -->
+        <Border Background="#B2000000" IsVisible="{Binding Activities.IsConflictDetailsVisible}"
+                HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+            <Border Background="#1F2937" BorderBrush="#F59E0B" BorderThickness="2"
+                    CornerRadius="14" Padding="24" Width="700" MaxHeight="660"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    DataContext="{Binding Activities}" x:DataType="vm:ActivitiesViewModel">
+                <Grid RowDefinitions="Auto,*,Auto">
+                    <!-- Header -->
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="⚠️" FontSize="22" VerticalAlignment="Center"/>
+                            <TextBlock Text="Conflict Details" FontSize="20" FontWeight="Bold" Foreground="#FBBF24" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="✕"
+                                Command="{Binding CloseConflictDetailsCommand}"
+                                Background="Transparent" Foreground="#9CA3AF" BorderThickness="0"
+                                FontSize="16" FontWeight="Bold" Padding="8,4" Cursor="Hand"/>
+                    </Grid>
+
+                    <!-- Body -->
+                    <ScrollViewer Grid.Row="1" MaxHeight="480" Margin="0,0,0,16">
+                        <StackPanel Spacing="14" DataContext="{Binding SelectedConflictDetails}" x:DataType="platform:ConflictActivityDetails">
+                            <!-- File & Resolution Summary -->
+                            <Border Background="#111827" CornerRadius="8" Padding="14" BorderBrush="#374151" BorderThickness="1">
+                                <StackPanel Spacing="8">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="File:" Foreground="#9CA3AF" FontSize="12" FontWeight="SemiBold" Width="90"/>
+                                        <TextBlock Text="{Binding Path}" Foreground="#60A5FA" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="Conflict Type:" Foreground="#9CA3AF" FontSize="12" FontWeight="SemiBold" Width="90"/>
+                                        <TextBlock Text="{Binding ConflictType}" Foreground="#FBBF24" FontSize="12" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding ConflictTypeDescription}" Foreground="#D1D5DB" FontSize="12" TextWrapping="Wrap" Margin="98,0,0,0"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="Policy:" Foreground="#9CA3AF" FontSize="12" FontWeight="SemiBold" Width="90"/>
+                                        <TextBlock Text="{Binding PolicyUsed}" Foreground="#E5E7EB" FontSize="12" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="Action Taken:" Foreground="#9CA3AF" FontSize="12" FontWeight="SemiBold" Width="90"/>
+                                        <TextBlock Text="{Binding ResolutionAction}" Foreground="#34D399" FontSize="12" FontWeight="Bold"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="Detected:" Foreground="#9CA3AF" FontSize="12" FontWeight="SemiBold" Width="90"/>
+                                        <TextBlock Text="{Binding TimestampFormatted}" Foreground="#9CA3AF" FontSize="12"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Preserved Conflict Copy Card (when KeepBoth created a copy) -->
+                            <Border Background="#422006" CornerRadius="8" Padding="14" BorderBrush="#D97706" BorderThickness="1"
+                                    IsVisible="{Binding HasConflictCopy}">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Preserved Local Conflict Copy" Foreground="#FBBF24" FontSize="12" FontWeight="Bold"/>
+                                    <TextBlock Text="{Binding ConflictCopyPath}" Foreground="#FDE68A" FontSize="12" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Side-by-Side Local vs Server Comparison -->
+                            <Grid ColumnDefinitions="*,12,*">
+                                <Border Grid.Column="0" Background="#111827" CornerRadius="8" Padding="14" BorderBrush="#374151" BorderThickness="1">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="Local Version" Foreground="#60A5FA" FontSize="13" FontWeight="Bold"/>
+                                        <TextBlock Text="{Binding LocalSizeFormatted, StringFormat='Size: {0}'}" Foreground="#E5E7EB" FontSize="12"/>
+                                        <TextBlock Text="{Binding LocalModifiedFormatted, StringFormat='Modified: {0}'}" Foreground="#D1D5DB" FontSize="12"/>
+                                        <TextBlock Text="{Binding LocalHashShort, StringFormat='SHA-256: {0}'}" Foreground="#9CA3AF" FontSize="11"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Grid.Column="2" Background="#111827" CornerRadius="8" Padding="14" BorderBrush="#374151" BorderThickness="1">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="Server Version" Foreground="#C084FC" FontSize="13" FontWeight="Bold"/>
+                                        <TextBlock Text="{Binding RemoteSizeFormatted, StringFormat='Size: {0}'}" Foreground="#E5E7EB" FontSize="12"/>
+                                        <TextBlock Text="{Binding RemoteModifiedFormatted, StringFormat='Modified: {0}'}" Foreground="#D1D5DB" FontSize="12"/>
+                                        <TextBlock Text="{Binding RemoteHashShort, StringFormat='SHA-256: {0}'}" Foreground="#9CA3AF" FontSize="11"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- How to Resolve Guidance -->
+                            <Border Background="#0F172A" CornerRadius="8" Padding="14" BorderBrush="#3B82F6" BorderThickness="1">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="How to Resolve" Foreground="#93C5FD" FontSize="13" FontWeight="Bold"/>
+                                    <TextBlock Text="{Binding HowToResolve}" Foreground="#E5E7EB" FontSize="12" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Footer Action -->
+                    <Button Grid.Row="2" Content="Close"
+                            Command="{Binding CloseConflictDetailsCommand}"
                             Background="#374151" Foreground="White" FontWeight="SemiBold"
                             Padding="20,8" CornerRadius="6" HorizontalAlignment="Right"/>
                 </Grid>

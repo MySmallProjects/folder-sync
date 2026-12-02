@@ -49,9 +49,17 @@ public partial class ActivityItemViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSyncDetails))]
+    [NotifyPropertyChangedFor(nameof(HasDetails))]
     private SyncRunDetails? _syncDetails;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConflictDetails))]
+    [NotifyPropertyChangedFor(nameof(HasDetails))]
+    private ConflictActivityDetails? _conflictDetails;
+
     public bool HasSyncDetails => SyncDetails != null;
+    public bool HasConflictDetails => ConflictDetails != null;
+    public bool HasDetails => HasSyncDetails || HasConflictDetails;
 
     public DateTime EffectiveTimestampUtc => TimestampEndUtc ?? TimestampUtc;
 
@@ -68,6 +76,7 @@ public partial class ActivityItemViewModel : ViewModelBase
         : TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
 
     private readonly Action<SyncRunDetails>? _openDetailsAction;
+    private readonly Action<ConflictActivityDetails>? _openConflictDetailsAction;
 
     [ObservableProperty]
     private string _whenText = string.Empty;
@@ -80,7 +89,11 @@ public partial class ActivityItemViewModel : ViewModelBase
     public static readonly IBrush WarningBrush = Brush.Parse("#FBBF24"); // Amber (conflict/warning/paused)
     public static readonly IBrush MutedBrush = Brush.Parse("#9CA3AF");   // Muted gray
 
-    public ActivityItemViewModel(ActivityRecord record, DateTime? nowUtc = null, Action<SyncRunDetails>? openDetailsAction = null)
+    public ActivityItemViewModel(
+        ActivityRecord record,
+        DateTime? nowUtc = null,
+        Action<SyncRunDetails>? openDetailsAction = null,
+        Action<ConflictActivityDetails>? openConflictDetailsAction = null)
     {
         Id = record.Id;
         Activity = record.Activity;
@@ -89,7 +102,9 @@ public partial class ActivityItemViewModel : ViewModelBase
         RepeatCount = record.RepeatCount;
         Category = record.Category;
         SyncDetails = record.SyncDetails;
+        ConflictDetails = record.ConflictDetails;
         _openDetailsAction = openDetailsAction;
+        _openConflictDetailsAction = openConflictDetailsAction;
         Segments = ParseSegments(Activity);
         RefreshWhen(nowUtc);
     }
@@ -99,6 +114,7 @@ public partial class ActivityItemViewModel : ViewModelBase
         TimestampEndUtc = record.TimestampEndUtc;
         RepeatCount = record.RepeatCount;
         SyncDetails = record.SyncDetails;
+        ConflictDetails = record.ConflictDetails;
         RefreshWhen(nowUtc);
     }
 
@@ -110,6 +126,10 @@ public partial class ActivityItemViewModel : ViewModelBase
             SyncDetails.TimestampStartUtc = HasRepeatCount ? TimestampUtc : null;
             SyncDetails.RepeatCount = RepeatCount;
             _openDetailsAction?.Invoke(SyncDetails);
+        }
+        else if (ConflictDetails != null)
+        {
+            _openConflictDetailsAction?.Invoke(ConflictDetails);
         }
     }
 
@@ -302,7 +322,25 @@ public partial class ActivityItemViewModel : ViewModelBase
             return list;
         }
 
-        // 16. "Conflict detected on <file>"
+        // 16a. "Conflict on <file> — <resolution>"
+        if (text.StartsWith("Conflict on ", StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add(new ActivitySegment("Conflict on ", WarningBrush, FontWeight.SemiBold));
+            var rest = text.Substring("Conflict on ".Length);
+            var dashIdx = rest.IndexOf(" — ", StringComparison.Ordinal);
+            if (dashIdx > 0)
+            {
+                list.Add(new ActivitySegment(rest.Substring(0, dashIdx), FileBrush, FontWeight.SemiBold));
+                list.Add(new ActivitySegment(rest.Substring(dashIdx), MutedBrush));
+            }
+            else
+            {
+                list.Add(new ActivitySegment(rest, FileBrush, FontWeight.SemiBold));
+            }
+            return list;
+        }
+
+        // 16b. Legacy: "Conflict detected on <file>"
         if (text.StartsWith("Conflict detected on ", StringComparison.OrdinalIgnoreCase))
         {
             list.Add(new ActivitySegment("Conflict detected on ", WarningBrush, FontWeight.SemiBold));
@@ -353,10 +391,18 @@ public partial class ActivitiesViewModel : ViewModelBase
         ? ActivityItemViewModel.SuccessBrush
         : ActivityItemViewModel.FailureBrush;
 
+    [ObservableProperty]
+    private ConflictActivityDetails? _selectedConflictDetails;
+
+    [ObservableProperty]
+    private bool _isConflictDetailsVisible;
+
     [RelayCommand]
     public void OpenSyncDetails(SyncRunDetails? details)
     {
         if (details == null) return;
+        IsConflictDetailsVisible = false;
+        SelectedConflictDetails = null;
         SelectedSyncDetails = details;
         IsSyncDetailsVisible = true;
     }
@@ -368,6 +414,23 @@ public partial class ActivitiesViewModel : ViewModelBase
         SelectedSyncDetails = null;
     }
 
+    [RelayCommand]
+    public void OpenConflictDetails(ConflictActivityDetails? details)
+    {
+        if (details == null) return;
+        IsSyncDetailsVisible = false;
+        SelectedSyncDetails = null;
+        SelectedConflictDetails = details;
+        IsConflictDetailsVisible = true;
+    }
+
+    [RelayCommand]
+    public void CloseConflictDetails()
+    {
+        IsConflictDetailsVisible = false;
+        SelectedConflictDetails = null;
+    }
+
     public ActivitiesViewModel(IClientActivityService activityService)
     {
         _activityService = activityService ?? throw new ArgumentNullException(nameof(activityService));
@@ -377,7 +440,7 @@ public partial class ActivitiesViewModel : ViewModelBase
         var now = DateTime.UtcNow;
         foreach (var record in existing)
         {
-            Activities.Add(new ActivityItemViewModel(record, now, OpenSyncDetails));
+            Activities.Add(new ActivityItemViewModel(record, now, OpenSyncDetails, OpenConflictDetails));
         }
 
         ApplyFilter();
@@ -390,7 +453,7 @@ public partial class ActivitiesViewModel : ViewModelBase
     {
         void AddToUi()
         {
-            var item = new ActivityItemViewModel(record, openDetailsAction: OpenSyncDetails);
+            var item = new ActivityItemViewModel(record, openDetailsAction: OpenSyncDetails, openConflictDetailsAction: OpenConflictDetails);
             Activities.Insert(0, item);
             ApplyFilter();
         }
@@ -416,7 +479,7 @@ public partial class ActivitiesViewModel : ViewModelBase
             }
             else
             {
-                var item = new ActivityItemViewModel(record, openDetailsAction: OpenSyncDetails);
+                var item = new ActivityItemViewModel(record, openDetailsAction: OpenSyncDetails, openConflictDetailsAction: OpenConflictDetails);
                 Activities.Insert(0, item);
                 ApplyFilter();
             }

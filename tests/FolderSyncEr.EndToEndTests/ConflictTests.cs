@@ -257,4 +257,37 @@ public sealed class ConflictTests
         Assert.Single(conflictFiles);
         Assert.Equal("BBB from Client B", await env.ClientB.ReadTextAsync(conflictFiles[0]));
     }
+
+    /// <summary>
+    /// 36. Shared directory timestamp drift (false-conflict regression):
+    /// Both A and B have the same folder (test/test2) with different directory LastModified timestamps
+    /// (e.g. because child files were added/modified inside it). Verify syncing produces ZERO
+    /// false directory conflicts and syncs child files cleanly.
+    /// </summary>
+    [Fact]
+    public async Task T36_SharedDirectoryTimestampDrift_DoesNotTriggerFalseDirectoryConflict()
+    {
+        await using var env = await TwoClientTestEnvironment.CreateAsync(
+            clientAPolicy: ConflictPolicy.KeepBoth,
+            clientBPolicy: ConflictPolicy.KeepBoth);
+
+        // Both clients create the same nested folder independently with different files and mtimes
+        await env.ClientA.WriteTextAsync("test/test2/from-a.txt", "File from A");
+        Directory.SetLastWriteTimeUtc(env.ClientA.GetFullPath("test/test2"), DateTime.UtcNow.AddDays(-1));
+
+        await env.ClientB.WriteTextAsync("test/test2/from-b.txt", "File from B");
+        Directory.SetLastWriteTimeUtc(env.ClientB.GetFullPath("test/test2"), DateTime.UtcNow);
+
+        await env.SyncBothAsync();
+
+        // Neither client should have any conflict files or directory conflicts
+        Assert.Empty(env.ClientA.GetConflictFiles());
+        Assert.Empty(env.ClientB.GetConflictFiles());
+        Assert.DoesNotContain(env.ClientA.DetectedConflicts, c => c.Path == "test/test2");
+        Assert.DoesNotContain(env.ClientB.DetectedConflicts, c => c.Path == "test/test2");
+
+        Assert.True(env.ClientA.FileExists("test/test2/from-b.txt"));
+        Assert.True(env.ClientB.FileExists("test/test2/from-a.txt"));
+        await env.AssertConvergedAsync(checkServerMatches: true);
+    }
 }

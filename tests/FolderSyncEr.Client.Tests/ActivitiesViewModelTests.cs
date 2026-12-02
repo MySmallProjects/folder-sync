@@ -374,4 +374,65 @@ public class ActivitiesViewModelTests
             }
         }
     }
+
+    [Fact]
+    public void ActivitiesViewModel_ConflictActivity_OpensConflictDetailsModal()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"act_conflict_{Guid.NewGuid():N}.json");
+        try
+        {
+            using var service = new ClientActivityService(tempFile);
+            var conflictDetails = new ConflictActivityDetails
+            {
+                Path = "test/test2",
+                ConflictType = "BothModified",
+                ConflictTypeDescription = "Both the local file and server file were modified since the last sync.",
+                PolicyUsed = "KeepBoth",
+                ResolutionAction = "Kept both copies",
+                ConflictCopyPath = "test/test2 (conflict dev-1 20261201T193000Z)",
+                HowToResolve = "Compare both files and merge changes.",
+                LocalSize = 128,
+                LocalModifiedUtc = new DateTime(2026, 12, 1, 19, 25, 0, DateTimeKind.Utc),
+                LocalHash = "localhash1234567890",
+                RemoteSize = 256,
+                RemoteModifiedUtc = new DateTime(2026, 12, 1, 19, 26, 0, DateTimeKind.Utc),
+                RemoteHash = "remotehash1234567890"
+            };
+
+            service.LogActivity(
+                "Conflict on test/test2 — Kept both copies",
+                "Conflict",
+                conflictDetails: conflictDetails);
+
+            var vm = new ActivitiesViewModel(service);
+            var item = Assert.Single(vm.Activities);
+
+            Assert.True(item.HasConflictDetails);
+            Assert.True(item.HasDetails);
+            Assert.False(item.HasSyncDetails);
+            Assert.Equal(3, item.Segments.Count);
+            Assert.Equal("Conflict on ", item.Segments[0].Text);
+            Assert.Equal("test/test2", item.Segments[1].Text);
+            Assert.Equal(" — Kept both copies", item.Segments[2].Text);
+
+            item.OpenDetailsCommand.Execute(null);
+            Assert.True(vm.IsConflictDetailsVisible);
+            Assert.False(vm.IsSyncDetailsVisible);
+            Assert.NotNull(vm.SelectedConflictDetails);
+            Assert.Equal("test/test2", vm.SelectedConflictDetails.Path);
+            Assert.True(vm.SelectedConflictDetails.HasConflictCopy);
+            Assert.Equal("test/test2 (conflict dev-1 20261201T193000Z)", vm.SelectedConflictDetails.ConflictCopyPath);
+
+            vm.CloseConflictDetailsCommand.Execute(null);
+            Assert.False(vm.IsConflictDetailsVisible);
+            Assert.Null(vm.SelectedConflictDetails);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                try { File.Delete(tempFile); } catch { }
+            }
+        }
+    }
 }

@@ -17,6 +17,7 @@ public record ActivityRecord
     public int RepeatCount { get; init; } = 1;
     public string? Category { get; init; }
     public SyncRunDetails? SyncDetails { get; init; }
+    public ConflictActivityDetails? ConflictDetails { get; init; }
 
     public DateTime EffectiveTimestampUtc => TimestampEndUtc ?? TimestampUtc;
 }
@@ -26,7 +27,7 @@ public interface IClientActivityService : IDisposable
     event EventHandler<ActivityRecord>? ActivityAdded;
     event EventHandler<ActivityRecord>? ActivityUpdated;
     IReadOnlyList<ActivityRecord> GetActivities();
-    void LogActivity(string activity, string? category = null, DateTime? timestampUtc = null, SyncRunDetails? syncDetails = null);
+    void LogActivity(string activity, string? category = null, DateTime? timestampUtc = null, SyncRunDetails? syncDetails = null, ConflictActivityDetails? conflictDetails = null);
     Task SaveAsync();
 }
 
@@ -108,7 +109,7 @@ public class ClientActivityService : IClientActivityService
         }
     }
 
-    public void LogActivity(string activity, string? category = null, DateTime? timestampUtc = null, SyncRunDetails? syncDetails = null)
+    public void LogActivity(string activity, string? category = null, DateTime? timestampUtc = null, SyncRunDetails? syncDetails = null, ConflictActivityDetails? conflictDetails = null)
     {
         if (string.IsNullOrWhiteSpace(activity))
             return;
@@ -142,6 +143,7 @@ public class ClientActivityService : IClientActivityService
 
             // Debounce duplicate non-sync events within 3 seconds
             if (syncDetails == null &&
+                conflictDetails == null &&
                 string.Equals(_lastLoggedActivity, activity, StringComparison.OrdinalIgnoreCase) &&
                 (now - _lastLoggedUtc).TotalSeconds < 3.0)
             {
@@ -158,7 +160,8 @@ public class ClientActivityService : IClientActivityService
                 TimestampEndUtc = null,
                 RepeatCount = 1,
                 Category = category,
-                SyncDetails = syncDetails
+                SyncDetails = syncDetails,
+                ConflictDetails = conflictDetails
             };
 
             _activities.Insert(0, record);
