@@ -120,6 +120,7 @@ public class ClientSettings
     public int MaxWaitSeconds { get; set; } = 300;
     public bool CloseToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = false;
+    public bool StartOnSystemStartup { get; set; } = false;
     public bool ShowFilesTab { get; set; } = true;
     public bool ShowDeletedTab { get; set; } = true;
     public bool ShowServerLogsTab { get; set; } = true;

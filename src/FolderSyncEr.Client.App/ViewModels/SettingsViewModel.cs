@@ -16,9 +16,11 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly Func<IFileSyncApi?> _getApi;
     private readonly ISecretStore _secretStore;
     private readonly ClientSettingsManager _settingsManager;
+    private readonly IAutoStartService _autoStartService;
     private readonly Func<string?> _getSyncFolder;
     private readonly Func<string, Task> _setSyncFolder;
     private readonly Action<ConflictPolicy> _setConflictPolicy;
+    private bool _isRevertingAutoStart;
 
     [ObservableProperty]
     private string _currentSyncFolder = string.Empty;
@@ -57,6 +59,16 @@ public partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _startMinimized;
+
+    [ObservableProperty]
+    private bool _startOnSystemStartup;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAutoStartStatusMessage))]
+    private string? _autoStartStatusMessage;
+
+    public bool HasAutoStartStatusMessage => !string.IsNullOrWhiteSpace(AutoStartStatusMessage);
+    public bool IsAutoStartSupported => _autoStartService.IsSupported;
 
     [ObservableProperty]
     private bool _showFilesTab = true;
@@ -150,11 +162,13 @@ public partial class SettingsViewModel : ViewModelBase
         ClientSettingsManager settingsManager,
         Func<string?> getSyncFolder,
         Func<string, Task> setSyncFolder,
-        Action<ConflictPolicy> setConflictPolicy)
+        Action<ConflictPolicy> setConflictPolicy,
+        IAutoStartService? autoStartService = null)
     {
         _getApi = getApi ?? throw new ArgumentNullException(nameof(getApi));
         _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
         _settingsManager = settingsManager ?? new ClientSettingsManager();
+        _autoStartService = autoStartService ?? new AutoStartService();
         _getSyncFolder = getSyncFolder ?? throw new ArgumentNullException(nameof(getSyncFolder));
         _setSyncFolder = setSyncFolder ?? throw new ArgumentNullException(nameof(setSyncFolder));
         _setConflictPolicy = setConflictPolicy ?? throw new ArgumentNullException(nameof(setConflictPolicy));
@@ -262,6 +276,54 @@ public partial class SettingsViewModel : ViewModelBase
         }
     }
 
+    partial void OnStartOnSystemStartupChanged(bool value)
+    {
+        if (!IsInitialized || _isRevertingAutoStart)
+        {
+            return;
+        }
+
+        if (_autoStartService.SetEnabled(value, out var error))
+        {
+            AutoStartStatusMessage = value
+                ? "FolderSyncEr will launch automatically when you log in."
+                : "Automatic system startup disabled.";
+            _ = PersistCurrentSettingsAsync();
+        }
+        else
+        {
+            AutoStartStatusMessage = error ?? "Failed to update system startup setting.";
+            _isRevertingAutoStart = true;
+            try
+            {
+                StartOnSystemStartup = !value;
+            }
+            finally
+            {
+                _isRevertingAutoStart = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Syncs the UI toggle with the live OS startup entry on app initialization,
+    /// refreshing the entry path if it is enabled and the executable moved.
+    /// </summary>
+    public void SyncAutoStartState(bool savedSetting)
+    {
+        var osEnabled = _autoStartService.IsEnabled();
+        var effective = osEnabled || savedSetting;
+        if (effective && _autoStartService.IsSupported)
+        {
+            // Refresh the entry path (handles moved/upgraded binaries)
+            if (!_autoStartService.SetEnabled(true, out _))
+            {
+                effective = osEnabled;
+            }
+        }
+        StartOnSystemStartup = effective;
+    }
+
     [RelayCommand]
     public async Task SaveServerUrlAsync()
     {
@@ -364,6 +426,7 @@ public partial class SettingsViewModel : ViewModelBase
             settings.MaxWaitSeconds = MaxWaitSeconds;
             settings.CloseToTray = CloseToTray;
             settings.StartMinimized = StartMinimized;
+            settings.StartOnSystemStartup = StartOnSystemStartup;
             settings.ShowFilesTab = ShowFilesTab;
             settings.ShowDeletedTab = ShowDeletedTab;
             settings.ShowServerLogsTab = ShowServerLogsTab;

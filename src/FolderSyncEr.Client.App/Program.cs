@@ -53,6 +53,7 @@ internal class Program
 
             // Platform & Secrets
             services.AddSingleton<ClientSettingsManager>();
+            services.AddSingleton<IAutoStartService, AutoStartService>();
             services.AddSingleton<INetworkConnectivityService, NetworkConnectivityService>();
             services.AddSingleton<IClientActivityService, ClientActivityService>();
             services.AddSingleton<ISecretStore>(sp =>
@@ -77,7 +78,8 @@ internal class Program
                 loggerFactory: sp.GetRequiredService<ILoggerFactory>(),
                 networkConnectivity: sp.GetRequiredService<INetworkConnectivityService>(),
                 activityService: sp.GetRequiredService<IClientActivityService>(),
-                baseLogsDirectory: fileLoggerProvider.LogsDirectory));
+                baseLogsDirectory: fileLoggerProvider.LogsDirectory,
+                autoStartService: sp.GetRequiredService<IAutoStartService>()));
 
             App.Services = services.BuildServiceProvider();
 

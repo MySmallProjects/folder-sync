@@ -317,7 +317,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         ILoggerFactory? loggerFactory = null,
         INetworkConnectivityService? networkConnectivity = null,
         IClientActivityService? activityService = null,
-        string? baseLogsDirectory = null)
+        string? baseLogsDirectory = null,
+        IAutoStartService? autoStartService = null)
     {
         _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
         _accountApiFactory = accountApiFactory ?? throw new ArgumentNullException(nameof(accountApiFactory));
@@ -363,7 +364,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                     await SelectedAccount.Folder.SaveAndSetFolderPathAsync(newFolder);
                 }
             },
-            newPolicy => ApplyGlobalSyncSettingsToAllAccounts());
+            newPolicy => ApplyGlobalSyncSettingsToAllAccounts(),
+            autoStartService);
 
         Notes = new NotesViewModel(
             () => SelectedAccount?.Folder.SelectedFolderPath,
@@ -754,6 +756,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 Settings.MaxWaitSeconds = appSettings.MaxWaitSeconds;
                 Settings.CloseToTray = appSettings.CloseToTray;
                 Settings.StartMinimized = appSettings.StartMinimized;
+                Settings.SyncAutoStartState(appSettings.StartOnSystemStartup);
                 Settings.AllowUntrustedCertificates = appSettings.AllowUntrustedCertificates;
                 Settings.ShowFilesTab = appSettings.ShowFilesTab;
                 Settings.ShowDeletedTab = appSettings.ShowDeletedTab;

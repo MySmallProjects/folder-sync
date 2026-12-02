@@ -452,7 +452,7 @@ All platform build scripts live in the `scripts/` directory (with a convenience 
 | `./scripts/build-linux.sh` | Linux (`linux-x64` or custom RID) | Server + Desktop Client | `dist/FolderSyncEr-linux-x64.tar.gz` & `dist/linux-x64/package/` |
 | `./scripts/build-macos.sh` | macOS (`osx-arm64`, `osx-x64`) | Desktop Client (`.app` bundle) | `dist/FolderSyncEr-Client-<rid>-<version>.tar.gz` & `dist/<rid>/FolderSyncEr.app` |
 | `.\scripts\build-windows.ps1` | Windows (`win-x64`) | Server + Desktop Client | `dist\win-x64\package\` |
-| `scripts\build-windows.bat` | Windows (`win-x64`) | Server + Desktop Client | `dist\win-x64\package\` |
+| `scripts\build-windows.bat` | Windows (`win-x64`) | Server + Desktop Client | `dist\win-x64\package\`yes |
 | `./create-release.sh` | Linux (`linux-x64`) + Windows (`win-x64`) | Server + Desktop Client (both OSes) + Release Notes | `Releases/` |
 
 ---
