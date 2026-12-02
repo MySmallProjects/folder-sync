@@ -56,8 +56,9 @@ public class ClientSettingsManager
             }
 
             var json = File.ReadAllText(_settingsFilePath);
-            var settings = JsonSerializer.Deserialize<ClientSettings>(json, _jsonOptions);
-            return settings ?? new ClientSettings();
+            var settings = JsonSerializer.Deserialize<ClientSettings>(json, _jsonOptions) ?? new ClientSettings();
+            settings.EnsureAccountsMigrated();
+            return settings;
         }
         catch
         {
@@ -73,13 +74,18 @@ public class ClientSettingsManager
             if (!File.Exists(_settingsFilePath))
             {
                 var defaults = new ClientSettings();
+                defaults.EnsureAccountsMigrated();
                 await SaveSettingsInternalAsync(defaults, ct).ConfigureAwait(false);
                 return defaults;
             }
 
             var json = await File.ReadAllTextAsync(_settingsFilePath, ct).ConfigureAwait(false);
-            var settings = JsonSerializer.Deserialize<ClientSettings>(json, _jsonOptions);
-            return settings ?? new ClientSettings();
+            var settings = JsonSerializer.Deserialize<ClientSettings>(json, _jsonOptions) ?? new ClientSettings();
+            if (settings.EnsureAccountsMigrated())
+            {
+                await SaveSettingsInternalAsync(settings, ct).ConfigureAwait(false);
+            }
+            return settings;
         }
         catch
         {

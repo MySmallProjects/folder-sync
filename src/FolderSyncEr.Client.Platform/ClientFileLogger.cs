@@ -49,6 +49,17 @@ public sealed class ClientFileLoggerProvider : ILoggerProvider
         return logsDir;
     }
 
+    public static string GetAccountLogsDirectory(string accountSlug, string? baseLogsDirectory = null)
+    {
+        var root = string.IsNullOrWhiteSpace(baseLogsDirectory)
+            ? GetDefaultLogsDirectory()
+            : baseLogsDirectory;
+        var safeSlug = string.IsNullOrWhiteSpace(accountSlug) ? "default" : accountSlug.Trim();
+        var accountDir = Path.Combine(root, safeSlug);
+        EnsureDirectoryExists(accountDir);
+        return accountDir;
+    }
+
     public static string GetCurrentLogFilePath(string? customLogsDirectory = null, DateTime? utcNow = null)
     {
         var dir = customLogsDirectory ?? GetDefaultLogsDirectory();

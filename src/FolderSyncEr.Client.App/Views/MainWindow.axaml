@@ -59,18 +59,36 @@
                                      Foreground="#3B82F6" Background="#374151"/>
                     </StackPanel>
 
-                    <!-- Control Buttons -->
+                    <!-- Control Buttons & Account Switcher -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <!-- Active Account Switcher (scopes Files, Deleted, Notes) -->
+                        <ComboBox ItemsSource="{Binding Accounts}"
+                                  SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                                  MinWidth="170" MaxWidth="240"
+                                  VerticalAlignment="Center"
+                                  ToolTip.Tip="Active account for Files, Deleted, and Notes tabs">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:AccountViewModel">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Ellipse Width="8" Height="8" Fill="{Binding StatusBrush}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding DisplayName}" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+
                         <Button Content="Sync Now"
                                 Command="{Binding SyncNowCommand}"
                                 IsEnabled="{Binding !IsSynchronizing}"
                                 Background="#2563EB" Foreground="White" FontWeight="SemiBold"
-                                Padding="14,7" CornerRadius="6"/>
+                                Padding="14,7" CornerRadius="6"
+                                ToolTip.Tip="Sync all active accounts"/>
 
                         <Button Content="{Binding PauseResumeButtonText}"
                                 Command="{Binding TogglePauseResumeCommand}"
                                 Background="#374151" Foreground="#E5E7EB" FontWeight="Medium"
-                                Padding="12,7" CornerRadius="6"/>
+                                Padding="12,7" CornerRadius="6"
+                                ToolTip.Tip="Pause or resume all enabled accounts"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -87,7 +105,107 @@
 
             <!-- Bottom Navigation Tabs -->
             <TabControl SelectedIndex="{Binding SelectedTabIndex}" Margin="16">
-                <!-- TAB 1: FILES LIST -->
+                <!-- TAB 1: ACTIVITIES -->
+                <TabItem>
+                    <TabItem.Header>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="⚡" FontSize="14" VerticalAlignment="Center"/>
+                            <TextBlock Text="Activities" FontSize="13" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </TabItem.Header>
+                    <Grid RowDefinitions="Auto,*" Margin="0,12,0,0" DataContext="{Binding Activities}">
+                        <!-- Activities Toolbar -->
+                        <Border Grid.Row="0" Background="#1F2937" CornerRadius="8" Padding="12" Margin="0,0,0,12" BorderBrush="#374151" BorderThickness="1">
+                            <Grid ColumnDefinitions="*,Auto,Auto">
+                                <TextBox Grid.Column="0" Text="{Binding SearchText, Mode=TwoWay}"
+                                         Watermark="Search activities..." Margin="0,0,12,0"/>
+                                <ComboBox Grid.Column="1" ItemsSource="{Binding AccountFilters}"
+                                          SelectedItem="{Binding SelectedAccountFilter, Mode=TwoWay}"
+                                          Width="180" Margin="0,0,12,0"
+                                          ToolTip.Tip="Filter activities by account/server"/>
+                                <TextBlock Grid.Column="2" Text="{Binding SummaryText}"
+                                           Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Activities 2-Column List: Activity | When -->
+                        <Border Grid.Row="1" Background="#1F2937" CornerRadius="8" BorderBrush="#374151" BorderThickness="1">
+                            <Panel>
+                                <TextBlock Text="No activities yet — file syncs, edits, and app events will appear here."
+                                           IsVisible="{Binding IsEmpty}"
+                                           Foreground="#9CA3AF" FontSize="13"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+
+                                <ListBox ItemsSource="{Binding FilteredActivities}" Background="Transparent" IsVisible="{Binding HasActivities}">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ActivityItemViewModel">
+                                            <Border BorderBrush="#374151" BorderThickness="0,0,0,1" Padding="12,10">
+                                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                                    <!-- Activity description with dynamic colored highlighting, account badge, and repeat counter badge (Column 0) -->
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+                                                        <!-- Account/Server Pill -->
+                                                        <Border IsVisible="{Binding HasAccountLabel}"
+                                                                Background="#111827" BorderBrush="#374151" BorderThickness="1"
+                                                                CornerRadius="6" Padding="7,2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding AccountLabel}"
+                                                                       FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD"
+                                                                       VerticalAlignment="Center"/>
+                                                        </Border>
+
+                                                        <ItemsControl ItemsSource="{Binding Segments}" VerticalAlignment="Center">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate>
+                                                                    <WrapPanel Orientation="Horizontal"/>
+                                                                </ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate x:DataType="vm:ActivitySegment">
+                                                                    <TextBlock Text="{Binding Text}"
+                                                                               Foreground="{Binding Brush}"
+                                                                               FontWeight="{Binding Weight}"
+                                                                               FontSize="13"
+                                                                               VerticalAlignment="Center"/>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+
+                                                        <!-- Repeat Counter Badge (e.g. x4) -->
+                                                        <Border IsVisible="{Binding HasRepeatCount}"
+                                                                Background="#1E293B" BorderBrush="#3B82F6" BorderThickness="1"
+                                                                CornerRadius="10" Padding="7,1" VerticalAlignment="Center"
+                                                                ToolTip.Tip="{Binding RepeatCountTooltip}">
+                                                            <TextBlock Text="{Binding RepeatCountText}"
+                                                                       FontSize="11" FontWeight="Bold" Foreground="#60A5FA"
+                                                                       VerticalAlignment="Center"/>
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <!-- Details button (Column 1) -->
+                                                    <Button Grid.Column="1" Content="Details"
+                                                            Command="{Binding OpenDetailsCommand}"
+                                                            IsVisible="{Binding HasDetails}"
+                                                            Background="#1E3A8A" Foreground="#93C5FD" BorderBrush="#3B82F6" BorderThickness="1"
+                                                            FontSize="11" FontWeight="SemiBold"
+                                                            Padding="10,3" CornerRadius="5" Margin="12,0,4,0" VerticalAlignment="Center"
+                                                            ToolTip.Tip="View full sync or conflict details"/>
+
+                                                    <!-- When (Column 2) with tooltip showing full timestamp -->
+                                                    <TextBlock Grid.Column="2" Text="{Binding WhenText}"
+                                                               FontSize="12" Foreground="#9CA3AF" FontWeight="Normal"
+                                                               HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                               Margin="16,0,4,0"
+                                                               ToolTip.Tip="{Binding FullTimestampText}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Panel>
+                        </Border>
+                    </Grid>
+                </TabItem>
+
+                <!-- TAB 2: FILES LIST -->
                 <TabItem IsVisible="{Binding Settings.ShowFilesTab}">
                     <TabItem.Header>
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -280,93 +398,6 @@
                     </Grid>
                 </TabItem>
 
-                <!-- TAB 3: ACTIVITIES -->
-                <TabItem>
-                    <TabItem.Header>
-                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <TextBlock Text="⚡" FontSize="14" VerticalAlignment="Center"/>
-                            <TextBlock Text="Activities" FontSize="13" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </TabItem.Header>
-                    <Grid RowDefinitions="Auto,*" Margin="0,12,0,0" DataContext="{Binding Activities}">
-                        <!-- Activities Toolbar -->
-                        <Border Grid.Row="0" Background="#1F2937" CornerRadius="8" Padding="12" Margin="0,0,0,12" BorderBrush="#374151" BorderThickness="1">
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBox Grid.Column="0" Text="{Binding SearchText, Mode=TwoWay}"
-                                         Watermark="Search activities..." Margin="0,0,12,0"/>
-                                <TextBlock Grid.Column="1" Text="{Binding SummaryText}"
-                                           Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center"/>
-                            </Grid>
-                        </Border>
-
-                        <!-- Activities 2-Column List: Activity | When -->
-                        <Border Grid.Row="1" Background="#1F2937" CornerRadius="8" BorderBrush="#374151" BorderThickness="1">
-                            <Panel>
-                                <TextBlock Text="No activities yet — file syncs, edits, and app events will appear here."
-                                           IsVisible="{Binding IsEmpty}"
-                                           Foreground="#9CA3AF" FontSize="13"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
-
-                                <ListBox ItemsSource="{Binding FilteredActivities}" Background="Transparent" IsVisible="{Binding HasActivities}">
-                                    <ListBox.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:ActivityItemViewModel">
-                                            <Border BorderBrush="#374151" BorderThickness="0,0,0,1" Padding="12,10">
-                                                <Grid ColumnDefinitions="*,Auto,Auto">
-                                                    <!-- Activity description with dynamic colored highlighting and repeat counter badge (Column 0) -->
-                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-                                                        <ItemsControl ItemsSource="{Binding Segments}" VerticalAlignment="Center">
-                                                            <ItemsControl.ItemsPanel>
-                                                                <ItemsPanelTemplate>
-                                                                    <WrapPanel Orientation="Horizontal"/>
-                                                                </ItemsPanelTemplate>
-                                                            </ItemsControl.ItemsPanel>
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate x:DataType="vm:ActivitySegment">
-                                                                    <TextBlock Text="{Binding Text}"
-                                                                               Foreground="{Binding Brush}"
-                                                                               FontWeight="{Binding Weight}"
-                                                                               FontSize="13"
-                                                                               VerticalAlignment="Center"/>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
-
-                                                        <!-- Repeat Counter Badge (e.g. x4) -->
-                                                        <Border IsVisible="{Binding HasRepeatCount}"
-                                                                Background="#1E293B" BorderBrush="#3B82F6" BorderThickness="1"
-                                                                CornerRadius="10" Padding="7,1" VerticalAlignment="Center"
-                                                                ToolTip.Tip="{Binding RepeatCountTooltip}">
-                                                            <TextBlock Text="{Binding RepeatCountText}"
-                                                                       FontSize="11" FontWeight="Bold" Foreground="#60A5FA"
-                                                                       VerticalAlignment="Center"/>
-                                                        </Border>
-                                                    </StackPanel>
-
-                                                    <!-- Details button (Column 1) -->
-                                                    <Button Grid.Column="1" Content="Details"
-                                                            Command="{Binding OpenDetailsCommand}"
-                                                            IsVisible="{Binding HasDetails}"
-                                                            Background="#1E3A8A" Foreground="#93C5FD" BorderBrush="#3B82F6" BorderThickness="1"
-                                                            FontSize="11" FontWeight="SemiBold"
-                                                            Padding="10,3" CornerRadius="5" Margin="12,0,4,0" VerticalAlignment="Center"
-                                                            ToolTip.Tip="View full sync or conflict details"/>
-
-                                                    <!-- When (Column 2) with tooltip showing full timestamp -->
-                                                    <TextBlock Grid.Column="2" Text="{Binding WhenText}"
-                                                               FontSize="12" Foreground="#9CA3AF" FontWeight="Normal"
-                                                               HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                               Margin="16,0,4,0"
-                                                               ToolTip.Tip="{Binding FullTimestampText}"/>
-                                                </Grid>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ListBox.ItemTemplate>
-                                </ListBox>
-                            </Panel>
-                        </Border>
-                    </Grid>
-                </TabItem>
-
                 <!-- TAB 4: SERVER ACTIVITY LOGS -->
                 <TabItem IsVisible="{Binding Settings.ShowServerLogsTab}">
                     <TabItem.Header>
@@ -378,23 +409,28 @@
                     <Grid RowDefinitions="Auto,*" Margin="0,12,0,0" DataContext="{Binding Logs}">
                         <!-- Logs Toolbar -->
                         <Border Grid.Row="0" Background="#1F2937" CornerRadius="8" Padding="12" Margin="0,0,0,12" BorderBrush="#374151" BorderThickness="1">
-                            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+                            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto">
                                 <TextBox Grid.Column="0" Text="{Binding SearchQuery, Mode=TwoWay}"
                                          Watermark="Search logs by path or message..." Margin="0,0,10,0"/>
 
-                                <ComboBox Grid.Column="1" ItemsSource="{Binding ActionFilters}"
+                                <ComboBox Grid.Column="1" ItemsSource="{Binding AccountFilters}"
+                                          SelectedItem="{Binding SelectedAccountFilter, Mode=TwoWay}"
+                                          Width="160" Margin="0,0,10,0"
+                                          ToolTip.Tip="Filter server logs by server/account"/>
+
+                                <ComboBox Grid.Column="2" ItemsSource="{Binding ActionFilters}"
                                           SelectedItem="{Binding SelectedActionFilter, Mode=TwoWay}"
-                                          Width="120" Margin="0,0,10,0"/>
+                                          Width="115" Margin="0,0,10,0"/>
 
-                                <ComboBox Grid.Column="2" ItemsSource="{Binding ResultFilters}"
+                                <ComboBox Grid.Column="3" ItemsSource="{Binding ResultFilters}"
                                           SelectedItem="{Binding SelectedResultFilter, Mode=TwoWay}"
-                                          Width="120" Margin="0,0,10,0"/>
+                                          Width="115" Margin="0,0,10,0"/>
 
-                                <CheckBox Grid.Column="3" Content="Auto-Refresh"
+                                <CheckBox Grid.Column="4" Content="Auto-Refresh"
                                           IsChecked="{Binding AutoRefreshEnabled, Mode=TwoWay}"
                                           Margin="0,0,10,0" VerticalAlignment="Center"/>
 
-                                <Button Grid.Column="4" Content="Refresh"
+                                <Button Grid.Column="5" Content="Refresh"
                                         Command="{Binding RefreshCommand}"
                                         Background="#374151" Foreground="#F3F4F6" Padding="12,6"/>
                             </Grid>
@@ -404,31 +440,38 @@
                         <Border Grid.Row="1" Background="#1F2937" CornerRadius="8" BorderBrush="#374151" BorderThickness="1">
                             <ListBox ItemsSource="{Binding Logs}" Background="Transparent">
                                 <ListBox.ItemTemplate>
-                                    <DataTemplate>
+                                    <DataTemplate x:DataType="vm:ServerLogEntry">
                                         <Border BorderBrush="#374151" BorderThickness="0,0,0,1" Padding="10,7">
-                                            <Grid ColumnDefinitions="140,90,90,*,120">
+                                            <Grid ColumnDefinitions="135,Auto,85,85,*,110">
                                                 <!-- Timestamp -->
                                                 <TextBlock Grid.Column="0" Text="{Binding TimestampUtc, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}"
                                                            FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center"/>
 
+                                                <!-- Server / Account Badge -->
+                                                <Border Grid.Column="1" IsVisible="{Binding HasAccountLabel}"
+                                                        CornerRadius="6" Background="#111827" BorderBrush="#374151" BorderThickness="1"
+                                                        Padding="6,2" Margin="0,0,8,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding AccountLabel}" FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                                </Border>
+
                                                 <!-- Action -->
-                                                <Border Grid.Column="1" CornerRadius="6" Background="#374151" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <Border Grid.Column="2" CornerRadius="6" Background="#374151" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Action}" FontSize="11" FontWeight="SemiBold" Foreground="#F3F4F6"/>
                                                 </Border>
 
                                                 <!-- Result -->
-                                                <Border Grid.Column="2" CornerRadius="6" Background="#111827" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <Border Grid.Column="3" CornerRadius="6" Background="#111827" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Result}" FontSize="11" FontWeight="SemiBold" Foreground="#60A5FA"/>
                                                 </Border>
 
                                                 <!-- Path & Message -->
-                                                <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="10,0">
+                                                <StackPanel Grid.Column="4" VerticalAlignment="Center" Margin="10,0">
                                                     <TextBlock Text="{Binding Path}" FontSize="12" FontWeight="Medium" Foreground="#E5E7EB" TextTrimming="CharacterEllipsis"/>
                                                     <TextBlock Text="{Binding Message}" FontSize="11" Foreground="#9CA3AF" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
 
                                                 <!-- Device -->
-                                                <TextBlock Grid.Column="4" Text="{Binding DeviceId}" FontSize="11" Foreground="#6B7280"
+                                                <TextBlock Grid.Column="5" Text="{Binding DeviceId}" FontSize="11" Foreground="#6B7280"
                                                            HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                             </Grid>
                                         </Border>
@@ -449,59 +492,6 @@
                     </TabItem.Header>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,12,0,0" Spacing="16" DataContext="{Binding Settings}">
-                            <!-- Sync Folder Settings Card -->
-                            <Border Background="#1F2937" CornerRadius="10" Padding="20" BorderBrush="#374151" BorderThickness="1">
-                                <StackPanel Spacing="12">
-                                    <TextBlock Text="Local Sync Directory" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                    <TextBlock Text="The local directory synchronized with the server:" FontSize="12" Foreground="#9CA3AF"/>
-
-                                    <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
-                                        <TextBox Grid.Column="0" Text="{Binding NewSyncFolderInput, Mode=TwoWay}"
-                                                 Watermark="Enter absolute folder path..."
-                                                 Margin="0,0,10,0"/>
-                                        <Button Grid.Column="1" Content="Change Folder"
-                                                Command="{Binding RequestChangeFolderCommand}"
-                                                Background="#2563EB" Foreground="White" Padding="14,7"/>
-                                    </Grid>
-
-                                    <!-- Confirmation Warning Card -->
-                                    <Border Background="#451A03" BorderBrush="#B45309" BorderThickness="1" CornerRadius="8" Padding="14"
-                                            IsVisible="{Binding ShowFolderChangeConfirmation}">
-                                        <StackPanel Spacing="8">
-                                            <TextBlock Text="⚠️ Changing Synced Folder" FontWeight="Bold" Foreground="#FDE047"/>
-                                            <TextBlock Text="Switching the sync folder will create a new sync tracking state for the target directory. Existing local files in the current folder will remain on disk, but sync will switch to the new path."
-                                                       Foreground="#FEF08A" FontSize="12" TextWrapping="Wrap"/>
-                                            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
-                                                <Button Content="Confirm &amp; Switch" Command="{Binding ConfirmChangeFolderCommand}"
-                                                        Background="#CA8A04" Foreground="Black" FontWeight="Bold" Padding="12,6"/>
-                                                <Button Content="Cancel" Command="{Binding CancelChangeFolderCommand}"
-                                                        Background="#374151" Foreground="White" Padding="12,6"/>
-                                            </StackPanel>
-                                        </StackPanel>
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Server URL Configuration Card -->
-                            <Border Background="#1F2937" CornerRadius="10" Padding="20" BorderBrush="#374151" BorderThickness="1">
-                                <StackPanel Spacing="12">
-                                    <TextBlock Text="Server Connection URL" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                    <TextBlock Text="Set the FolderSyncEr Web API endpoint (URL and port) to connect to:" FontSize="12" Foreground="#9CA3AF"/>
-                                    <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
-                                        <TextBox Grid.Column="0" Text="{Binding ServerUrl, Mode=TwoWay}"
-                                                 Watermark="http://localhost:5000" Margin="0,0,10,0"/>
-                                        <Button Grid.Column="1" Content="Save URL"
-                                                Command="{Binding SaveServerUrlCommand}"
-                                                Background="#059669" Foreground="White" FontWeight="SemiBold" Padding="14,7"/>
-                                    </Grid>
-                                    <CheckBox Content="Allow untrusted/self-signed SSL/TLS certificates (e.g. for internal https:// LAN servers)"
-                                              IsChecked="{Binding AllowUntrustedCertificates, Mode=TwoWay}"
-                                              Margin="0,4,0,0"/>
-                                    <TextBlock Text="{Binding ServerUrlStatusMessage}" Foreground="#10B981" FontSize="12"
-                                               IsVisible="{Binding HasServerUrlStatusMessage}"/>
-                                </StackPanel>
-                            </Border>
-
                             <!-- Conflict Policy & Behavior Card -->
                             <Border Background="#1F2937" CornerRadius="10" Padding="20" BorderBrush="#374151" BorderThickness="1">
                                 <StackPanel Spacing="14">
@@ -683,7 +673,7 @@
                     </ScrollViewer>
                 </TabItem>
 
-                <!-- TAB 6: ACCOUNTS -->
+                <!-- TAB 6: ACCOUNTS (Master-Detail) -->
                 <TabItem>
                     <TabItem.Header>
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -691,127 +681,301 @@
                             <TextBlock Text="Accounts" FontSize="13" VerticalAlignment="Center"/>
                         </StackPanel>
                     </TabItem.Header>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel Margin="0,12,0,0" Spacing="16">
-                            <!-- Connection Status -->
-                            <Border Background="#1F2937" CornerRadius="10" Padding="20" BorderBrush="#374151" BorderThickness="1"
-                                    DataContext="{Binding Connection}">
-                                <StackPanel Spacing="12">
-                                    <TextBlock Text="Server Connection Check" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                    <TextBlock Text="Test connectivity to the Web API server (configure persistent URL on the Settings tab):" FontSize="12" Foreground="#9CA3AF"/>
-                                    <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
-                                        <TextBox Grid.Column="0" Text="{Binding ServerUrl, Mode=TwoWay}" Watermark="http://localhost:5000" Margin="0,0,10,0"/>
-                                        <Button Grid.Column="1" Content="Check Connection" Command="{Binding CheckConnectionCommand}"
-                                                Background="#2563EB" Foreground="White" FontWeight="SemiBold" Padding="14,7"/>
-                                    </Grid>
-                                    <TextBlock Text="{Binding ErrorMessage}" Foreground="#EF4444" FontSize="12"
-                                               IsVisible="{Binding HasErrorMessage}"/>
-                                    <Grid ColumnDefinitions="*,*,*,*,*" Margin="0,8,0,0">
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="STATUS" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
-                                            <TextBlock Text="{Binding StatusText}" FontSize="14" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="SERVER VERSION" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
-                                            <TextBlock Text="{Binding ServerVersionText}" FontSize="14" FontWeight="SemiBold" Foreground="#60A5FA"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="2">
-                                            <TextBlock Text="LATENCY" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
-                                            <TextBlock Text="{Binding LatencyText}" FontSize="14" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="3">
-                                            <TextBlock Text="SERVER CLOCK (UTC)" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
-                                            <TextBlock Text="{Binding ServerTimeText}" FontSize="14" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="4">
-                                            <TextBlock Text="SERVER COMPILED (UTC)" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
-                                            <TextBlock Text="{Binding ServerCompiledText}" FontSize="14" FontWeight="SemiBold" Foreground="#60A5FA"/>
-                                        </StackPanel>
-                                    </Grid>
+                    <Grid ColumnDefinitions="250,*" Margin="0,12,0,0">
+                        <!-- Left Sidebar: Account List -->
+                        <Border Grid.Column="0" Background="#1F2937" CornerRadius="10" Padding="12" Margin="0,0,14,0"
+                                BorderBrush="#374151" BorderThickness="1">
+                            <Grid RowDefinitions="Auto,*">
+                                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                                    <TextBlock Grid.Column="0" Text="Accounts" FontSize="15" FontWeight="SemiBold"
+                                               Foreground="#F3F4F6" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Content="+ Add"
+                                            Command="{Binding AddAccountCommand}"
+                                            Background="#2563EB" Foreground="White" FontWeight="SemiBold"
+                                            FontSize="12" Padding="10,4" CornerRadius="6"/>
+                                </Grid>
+
+                                <ListBox Grid.Row="1" ItemsSource="{Binding Accounts}"
+                                         SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                                         Background="Transparent">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:AccountViewModel">
+                                            <Border BorderBrush="#374151" BorderThickness="0,0,0,1" Padding="6,8">
+                                                <StackPanel Spacing="3">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                        <Ellipse Width="9" Height="9" Fill="{Binding StatusBrush}"
+                                                                 VerticalAlignment="Center" ToolTip.Tip="{Binding StatusToolTip}"/>
+                                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="13"
+                                                                   Foreground="#F9FAFB" TextTrimming="CharacterEllipsis"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding FolderSubtitle}" FontSize="11" Foreground="#9CA3AF"
+                                                               TextTrimming="CharacterEllipsis" Margin="17,0,0,0"/>
+                                                    <TextBlock Text="{Binding SyncStatusSummary}" FontSize="10" Foreground="#6B7280"
+                                                               TextTrimming="CharacterEllipsis" Margin="17,0,0,0"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </Border>
+
+                        <!-- Right Detail Panel: Selected Account Group -->
+                        <Panel Grid.Column="1">
+                            <Border IsVisible="{Binding !HasSelectedAccount}" Background="#1F2937" CornerRadius="10"
+                                    Padding="24" BorderBrush="#374151" BorderThickness="1">
+                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+                                    <TextBlock Text="No account configured" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="#F3F4F6" HorizontalAlignment="Center"/>
+                                    <TextBlock Text="Click '+ Add' to configure a server URL, local sync directory, and login credentials."
+                                               FontSize="12" Foreground="#9CA3AF" HorizontalAlignment="Center"/>
                                 </StackPanel>
                             </Border>
 
-                            <!-- Account / Login -->
-                            <Border Background="#1F2937" CornerRadius="10" Padding="20" BorderBrush="#374151" BorderThickness="1"
-                                    DataContext="{Binding Login}">
-                                <StackPanel Spacing="12">
-                                    <TextBlock Text="Authentication &amp; Session" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding HasSelectedAccount}">
+                                <StackPanel Spacing="16">
+                                    <!-- Remove Account Confirmation Banner -->
+                                    <Border Background="#450A0A" BorderBrush="#EF4444" BorderThickness="1"
+                                            CornerRadius="10" Padding="14"
+                                            IsVisible="{Binding ShowRemoveAccountConfirmation}">
+                                        <Grid ColumnDefinitions="*,Auto,Auto">
+                                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock Text="Remove Account?" FontWeight="Bold" FontSize="13" Foreground="#FCA5A5"/>
+                                                <TextBlock Text="{Binding RemoveAccountConfirmationText}" FontSize="12"
+                                                           Foreground="#FECACA" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" Content="Yes, Remove"
+                                                    Command="{Binding ConfirmRemoveSelectedAccountCommand}"
+                                                    Background="#DC2626" Foreground="White" FontWeight="SemiBold"
+                                                    Padding="12,6" Margin="12,0,8,0" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="2" Content="Cancel"
+                                                    Command="{Binding CancelRemoveAccountCommand}"
+                                                    Background="#374151" Foreground="#F3F4F6"
+                                                    Padding="12,6" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
 
-                                    <StackPanel Spacing="12" IsVisible="{Binding IsLoggedIn}">
-                                        <Border Background="#111827" CornerRadius="8" Padding="14">
-                                            <Grid ColumnDefinitions="*,Auto">
-                                                <StackPanel Grid.Column="0" Spacing="4">
-                                                    <TextBlock Text="Signed In As:" FontSize="11" Foreground="#9CA3AF"/>
-                                                    <TextBlock Text="{Binding LoggedInUserText}" FontSize="16" FontWeight="Bold" Foreground="#10B981"/>
-                                                    <TextBlock Text="{Binding CurrentDeviceDisplay, StringFormat='Device: {0}'}" FontSize="12" Foreground="#9CA3AF"/>
-                                                </StackPanel>
-                                                <Button Grid.Column="1" Content="Sign Out" Command="{Binding LogoutCommand}"
-                                                        Background="#DC2626" Foreground="White" Padding="14,6" VerticalAlignment="Center"/>
-                                            </Grid>
-                                        </Border>
-
-                                        <!-- Logged-In Devices List -->
-                                        <Border Background="#111827" CornerRadius="8" Padding="14" BorderBrush="#374151" BorderThickness="1">
-                                            <StackPanel Spacing="10">
+                                    <!-- Account Group Container -->
+                                    <StackPanel Spacing="16" DataContext="{Binding SelectedAccount}" x:DataType="vm:AccountViewModel">
+                                        <!-- Account Identity & Per-Account Controls -->
+                                        <Border Background="#1F2937" CornerRadius="10" Padding="18" BorderBrush="#374151" BorderThickness="1">
+                                            <StackPanel Spacing="12">
                                                 <Grid ColumnDefinitions="*,Auto">
-                                                    <StackPanel Grid.Column="0" Spacing="2">
-                                                        <TextBlock Text="Logged-In Devices" FontSize="14" FontWeight="SemiBold" Foreground="#F3F4F6"/>
-                                                        <TextBlock Text="All active devices where this user account is currently signed in:" FontSize="11" Foreground="#9CA3AF"/>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                        <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"
+                                                                 VerticalAlignment="Center" ToolTip.Tip="{Binding StatusToolTip}"/>
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="17" FontWeight="Bold" Foreground="#F9FAFB"/>
                                                     </StackPanel>
-                                                    <Button Grid.Column="1" Content="↻ Refresh" Command="{Binding RefreshDevicesCommand}"
-                                                            IsEnabled="{Binding !IsLoadingDevices}"
-                                                            Background="#374151" Foreground="#E5E7EB" FontSize="12" Padding="10,5" VerticalAlignment="Center"/>
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                                        <Button Content="{Binding PauseResumeButtonText}"
+                                                                Command="{Binding TogglePauseResumeCommand}"
+                                                                IsEnabled="{Binding IsEnabled}"
+                                                                Background="#374151" Foreground="#E5E7EB" FontSize="12" Padding="10,5"/>
+                                                        <Button Content="{Binding EnableButtonText}"
+                                                                Command="{Binding ToggleEnabledCommand}"
+                                                                Background="#374151" Foreground="#E5E7EB" FontSize="12" Padding="10,5"/>
+                                                        <Button Content="Remove"
+                                                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RequestRemoveSelectedAccountCommand}"
+                                                                Background="#7F1D1D" Foreground="#FCA5A5" FontSize="12" Padding="10,5"/>
+                                                    </StackPanel>
                                                 </Grid>
 
-                                                <ItemsControl ItemsSource="{Binding LoggedInDevices}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <Border Background="#1F2937" CornerRadius="6" Padding="12,10" Margin="0,4,0,0"
-                                                                    BorderBrush="#374151" BorderThickness="1">
-                                                                <Grid ColumnDefinitions="*,Auto">
-                                                                    <StackPanel Grid.Column="0" Spacing="3">
-                                                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                                            <TextBlock Text="💻" FontSize="14" VerticalAlignment="Center"/>
-                                                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" Foreground="#F3F4F6" VerticalAlignment="Center"/>
-                                                                            <Border Background="#065F46" CornerRadius="4" Padding="6,2"
-                                                                                    IsVisible="{Binding IsCurrentDevice}" VerticalAlignment="Center">
-                                                                                <TextBlock Text="This Device" FontSize="10" FontWeight="Bold" Foreground="#6EE7B7"/>
-                                                                            </Border>
-                                                                        </StackPanel>
-                                                                        <StackPanel Orientation="Horizontal" Spacing="14">
-                                                                            <TextBlock Text="{Binding DisplayIdText}" FontSize="11" Foreground="#9CA3AF"/>
-                                                                            <TextBlock Text="{Binding LastSeenText}" FontSize="11" Foreground="#6B7280"/>
-                                                                        </StackPanel>
-                                                                    </StackPanel>
-                                                                    <Button Grid.Column="1" Content="Sign Out Device"
-                                                                            Command="{Binding RevokeCommand}"
-                                                                            IsVisible="{Binding CanRevoke}"
-                                                                            Background="#7F1D1D" Foreground="#FCA5A5"
-                                                                            FontSize="11" Padding="10,5" VerticalAlignment="Center"/>
-                                                                </Grid>
-                                                            </Border>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
+                                                <Grid ColumnDefinitions="Auto,*" Margin="0,2,0,0">
+                                                    <TextBlock Grid.Column="0" Text="Account Label:" Foreground="#9CA3AF"
+                                                               FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                    <TextBox Grid.Column="1" Text="{Binding Name, Mode=TwoWay}"
+                                                             Watermark="Optional friendly name (e.g. Local Dev, Home LAN)"/>
+                                                </Grid>
+
+                                                <!-- Per-Account Client Log File Link -->
+                                                <StackPanel Spacing="4">
+                                                    <Button Command="{Binding OpenLogFileCommand}"
+                                                            Background="Transparent" BorderThickness="0" Padding="0"
+                                                            Cursor="Hand" HorizontalAlignment="Left">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                            <TextBlock Text="📋" FontSize="13" VerticalAlignment="Center"/>
+                                                            <TextBlock Text="{Binding CurrentLogFilePath, StringFormat='Account Log: {0}'}"
+                                                                       FontSize="11" Foreground="#60A5FA"
+                                                                       TextDecorations="Underline" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <TextBlock Text="{Binding OpenLogStatus}" Foreground="#10B981" FontSize="11"
+                                                               IsVisible="{Binding HasOpenLogStatus}"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- 1. Server Connection URL & Check -->
+                                        <Border Background="#1F2937" CornerRadius="10" Padding="18" BorderBrush="#374151" BorderThickness="1">
+                                            <StackPanel Spacing="12">
+                                                <TextBlock Text="Server Connection URL" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                <TextBlock Text="Configure the Web API endpoint and verify connectivity for this account:" FontSize="12" Foreground="#9CA3AF"/>
+                                                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2,0,0" DataContext="{Binding Connection}" x:DataType="vm:ConnectionCheckViewModel">
+                                                    <TextBox Grid.Column="0" Text="{Binding ServerUrl, Mode=TwoWay}"
+                                                             Watermark="http://localhost:5000" Margin="0,0,8,0"/>
+                                                    <Button Grid.Column="1" Content="Save URL" Command="{Binding SaveServerUrlCommand}"
+                                                            Background="#059669" Foreground="White" FontWeight="SemiBold"
+                                                            Padding="12,7" Margin="0,0,8,0"/>
+                                                    <Button Grid.Column="2" Content="Check Connection" Command="{Binding CheckConnectionCommand}"
+                                                            Background="#2563EB" Foreground="White" FontWeight="SemiBold" Padding="12,7"/>
+                                                </Grid>
+                                                <CheckBox Content="Allow untrusted/self-signed SSL/TLS certificates (e.g. for internal https:// LAN servers)"
+                                                          IsChecked="{Binding AllowUntrustedCertificates, Mode=TwoWay}"/>
+                                                <StackPanel DataContext="{Binding Connection}" x:DataType="vm:ConnectionCheckViewModel" Spacing="6">
+                                                    <TextBlock Text="{Binding SaveMessage}" Foreground="#10B981" FontSize="12"
+                                                               IsVisible="{Binding HasSaveMessage}"/>
+                                                    <TextBlock Text="{Binding ErrorMessage}" Foreground="#EF4444" FontSize="12"
+                                                               IsVisible="{Binding HasErrorMessage}"/>
+                                                    <Grid ColumnDefinitions="*,*,*,*,*" Margin="0,4,0,0">
+                                                        <StackPanel Grid.Column="0">
+                                                            <TextBlock Text="STATUS" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
+                                                            <TextBlock Text="{Binding StatusText}" FontSize="13" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock Text="VERSION" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
+                                                            <TextBlock Text="{Binding ServerVersionText}" FontSize="13" FontWeight="SemiBold" Foreground="#60A5FA"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2">
+                                                            <TextBlock Text="LATENCY" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
+                                                            <TextBlock Text="{Binding LatencyText}" FontSize="13" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="3">
+                                                            <TextBlock Text="CLOCK (UTC)" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
+                                                            <TextBlock Text="{Binding ServerTimeText}" FontSize="12" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="4">
+                                                            <TextBlock Text="COMPILED (UTC)" FontSize="10" Foreground="#9CA3AF" FontWeight="Bold"/>
+                                                            <TextBlock Text="{Binding ServerCompiledText}" FontSize="12" FontWeight="SemiBold" Foreground="#60A5FA"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- 2. Local Sync Directory -->
+                                        <Border Background="#1F2937" CornerRadius="10" Padding="18" BorderBrush="#374151" BorderThickness="1">
+                                            <StackPanel Spacing="12">
+                                                <TextBlock Text="Local Sync Directory" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                <TextBlock Text="The local folder synchronized with this server:" FontSize="12" Foreground="#9CA3AF"/>
+
+                                                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2,0,0">
+                                                    <TextBox Grid.Column="0" Text="{Binding NewSyncFolderInput, Mode=TwoWay}"
+                                                             Watermark="/home/user/testFolderSyncEr/local/ice"
+                                                             Margin="0,0,8,0"/>
+                                                    <Button Grid.Column="1" Name="PickFolderButton" Content="Browse..."
+                                                            Background="#374151" Foreground="#F3F4F6"
+                                                            Padding="12,7" Margin="0,0,8,0"/>
+                                                    <Button Grid.Column="2" Content="Apply Folder"
+                                                            Command="{Binding RequestChangeFolderCommand}"
+                                                            Background="#2563EB" Foreground="White" FontWeight="SemiBold" Padding="12,7"/>
+                                                </Grid>
+
+                                                <TextBlock Text="{Binding Folder.FolderStatusText}" FontSize="12" Foreground="#9CA3AF"/>
+                                                <TextBlock Text="{Binding FolderStatusMessage}" FontSize="12" Foreground="#10B981"
+                                                           IsVisible="{Binding HasFolderStatusMessage}"/>
+
+                                                <!-- Confirmation Warning Card -->
+                                                <Border Background="#451A03" BorderBrush="#B45309" BorderThickness="1" CornerRadius="8" Padding="14"
+                                                        IsVisible="{Binding ShowFolderChangeConfirmation}">
+                                                    <StackPanel Spacing="8">
+                                                        <TextBlock Text="⚠️ Changing Synced Folder" FontWeight="Bold" Foreground="#FDE047"/>
+                                                        <TextBlock Text="Switching the sync folder will create a new sync tracking state for the target directory. Existing local files in the current folder will remain on disk, but sync will switch to the new path."
+                                                                   Foreground="#FEF08A" FontSize="12" TextWrapping="Wrap"/>
+                                                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
+                                                            <Button Content="Confirm &amp; Switch" Command="{Binding ConfirmChangeFolderCommand}"
+                                                                    Background="#CA8A04" Foreground="Black" FontWeight="Bold" Padding="12,6"/>
+                                                            <Button Content="Cancel" Command="{Binding CancelChangeFolderCommand}"
+                                                                    Background="#374151" Foreground="White" Padding="12,6"/>
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- 3. Authentication & Session -->
+                                        <Border Background="#1F2937" CornerRadius="10" Padding="18" BorderBrush="#374151" BorderThickness="1"
+                                                DataContext="{Binding Login}" x:DataType="vm:LoginViewModel">
+                                            <StackPanel Spacing="12">
+                                                <TextBlock Text="Authentication &amp; Session" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+
+                                                <StackPanel Spacing="12" IsVisible="{Binding IsLoggedIn}">
+                                                    <Border Background="#111827" CornerRadius="8" Padding="14">
+                                                        <Grid ColumnDefinitions="*,Auto">
+                                                            <StackPanel Grid.Column="0" Spacing="4">
+                                                                <TextBlock Text="Signed In As:" FontSize="11" Foreground="#9CA3AF"/>
+                                                                <TextBlock Text="{Binding LoggedInUserText}" FontSize="16" FontWeight="Bold" Foreground="#10B981"/>
+                                                                <TextBlock Text="{Binding CurrentDeviceDisplay, StringFormat='Device: {0}'}" FontSize="12" Foreground="#9CA3AF"/>
+                                                            </StackPanel>
+                                                            <Button Grid.Column="1" Content="Sign Out" Command="{Binding LogoutCommand}"
+                                                                    Background="#DC2626" Foreground="White" Padding="14,6" VerticalAlignment="Center"/>
+                                                        </Grid>
+                                                    </Border>
+
+                                                    <!-- Logged-In Devices List -->
+                                                    <Border Background="#111827" CornerRadius="8" Padding="14" BorderBrush="#374151" BorderThickness="1">
+                                                        <StackPanel Spacing="10">
+                                                            <Grid ColumnDefinitions="*,Auto">
+                                                                <StackPanel Grid.Column="0" Spacing="2">
+                                                                    <TextBlock Text="Logged-In Devices" FontSize="14" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                                    <TextBlock Text="All active devices where this user account is currently signed in:" FontSize="11" Foreground="#9CA3AF"/>
+                                                                </StackPanel>
+                                                                <Button Grid.Column="1" Content="↻ Refresh" Command="{Binding RefreshDevicesCommand}"
+                                                                        IsEnabled="{Binding !IsLoadingDevices}"
+                                                                        Background="#374151" Foreground="#E5E7EB" FontSize="12" Padding="10,5" VerticalAlignment="Center"/>
+                                                            </Grid>
+
+                                                            <ItemsControl ItemsSource="{Binding LoggedInDevices}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate x:DataType="vm:LoggedInDeviceItemViewModel">
+                                                                        <Border Background="#1F2937" CornerRadius="6" Padding="12,10" Margin="0,4,0,0"
+                                                                                BorderBrush="#374151" BorderThickness="1">
+                                                                            <Grid ColumnDefinitions="*,Auto">
+                                                                                <StackPanel Grid.Column="0" Spacing="3">
+                                                                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                                                        <TextBlock Text="💻" FontSize="14" VerticalAlignment="Center"/>
+                                                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" Foreground="#F3F4F6" VerticalAlignment="Center"/>
+                                                                                        <Border Background="#065F46" CornerRadius="4" Padding="6,2"
+                                                                                                IsVisible="{Binding IsCurrentDevice}" VerticalAlignment="Center">
+                                                                                            <TextBlock Text="This Device" FontSize="10" FontWeight="Bold" Foreground="#6EE7B7"/>
+                                                                                        </Border>
+                                                                                    </StackPanel>
+                                                                                    <StackPanel Orientation="Horizontal" Spacing="14">
+                                                                                        <TextBlock Text="{Binding DisplayIdText}" FontSize="11" Foreground="#9CA3AF"/>
+                                                                                        <TextBlock Text="{Binding LastSeenText}" FontSize="11" Foreground="#6B7280"/>
+                                                                                    </StackPanel>
+                                                                                </StackPanel>
+                                                                                <Button Grid.Column="1" Content="Sign Out Device"
+                                                                                        Command="{Binding RevokeCommand}"
+                                                                                        IsVisible="{Binding CanRevoke}"
+                                                                                        Background="#7F1D1D" Foreground="#FCA5A5"
+                                                                                        FontSize="11" Padding="10,5" VerticalAlignment="Center"/>
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- Login form -->
+                                                <StackPanel Spacing="10" IsVisible="{Binding !IsLoggedIn}">
+                                                    <TextBox Text="{Binding Username, Mode=TwoWay}" Watermark="Username"/>
+                                                    <TextBox Text="{Binding Password, Mode=TwoWay}" PasswordChar="•" Watermark="Password"/>
+                                                    <TextBox Text="{Binding DeviceName, Mode=TwoWay}" Watermark="Device Name (e.g. My-Laptop)"/>
+                                                    <Button Content="Sign In" Command="{Binding LoginCommand}"
+                                                            Background="#2563EB" Foreground="White" FontWeight="Bold"
+                                                            Padding="16,8" HorizontalAlignment="Left"/>
+                                                    <TextBlock Text="{Binding ErrorMessage}" Foreground="#EF4444" FontSize="12"
+                                                               IsVisible="{Binding HasErrorMessage}"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
-
-                                    <!-- Login form -->
-                                    <StackPanel Spacing="10" IsVisible="{Binding !IsLoggedIn}">
-                                        <TextBox Text="{Binding Username, Mode=TwoWay}" Watermark="Username"/>
-                                        <TextBox Text="{Binding Password, Mode=TwoWay}" PasswordChar="•" Watermark="Password"/>
-                                        <TextBox Text="{Binding DeviceName, Mode=TwoWay}" Watermark="Device Name (e.g. My-Laptop)"/>
-                                        <Button Content="Sign In" Command="{Binding LoginCommand}"
-                                                Background="#2563EB" Foreground="White" FontWeight="Bold"
-                                                Padding="16,8" HorizontalAlignment="Left"/>
-                                        <TextBlock Text="{Binding ErrorMessage}" Foreground="#EF4444" FontSize="12"
-                                                   IsVisible="{Binding HasErrorMessage}"/>
-                                    </StackPanel>
                                 </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
+                            </ScrollViewer>
+                        </Panel>
+                    </Grid>
                 </TabItem>
 
                 <!-- TAB 7: NOTES -->
@@ -911,6 +1075,10 @@
                     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                         <TextBlock Text="⚠️" FontSize="22"/>
                         <TextBlock Text="File Conflict Detected" FontSize="20" FontWeight="Bold" Foreground="#FDE047"/>
+                        <Border IsVisible="{Binding HasAccountLabel}" Background="#111827" BorderBrush="#3B82F6" BorderThickness="1"
+                                CornerRadius="6" Padding="8,2" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding AccountLabel}" FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                        </Border>
                     </StackPanel>
 
                     <TextBlock Text="{Binding FilePath}" FontWeight="Bold" FontSize="15" Foreground="#60A5FA"/>

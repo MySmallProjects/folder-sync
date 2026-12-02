@@ -441,15 +441,109 @@ When a local application (e.g. text editor, office suite, or torrent client) ope
 
 ---
 
-### 2. Automated Binary Release Packaging (GitHub Releases)
+### 2. Building for Various Platforms
 
-To generate clean binary release archives for both Linux and Windows in a single step, run the release script from the repository root:
+All platform build scripts live in the `scripts/` directory (with a convenience wrapper `./create-release.sh` at the repository root). Run them from the repository root.
+
+#### Build Scripts Overview
+
+| Script | Target Platform(s) | Builds | Output Location |
+|---|---|---|---|
+| `./scripts/build-linux.sh` | Linux (`linux-x64` or custom RID) | Server + Desktop Client | `dist/FolderSyncEr-linux-x64.tar.gz` & `dist/linux-x64/package/` |
+| `./scripts/build-macos.sh` | macOS (`osx-arm64`, `osx-x64`) | Desktop Client (`.app` bundle) | `dist/FolderSyncEr-Client-<rid>-<version>.tar.gz` & `dist/<rid>/FolderSyncEr.app` |
+| `.\scripts\build-windows.ps1` | Windows (`win-x64`) | Server + Desktop Client | `dist\win-x64\package\` |
+| `scripts\build-windows.bat` | Windows (`win-x64`) | Server + Desktop Client | `dist\win-x64\package\` |
+| `./create-release.sh` | Linux (`linux-x64`) + Windows (`win-x64`) | Server + Desktop Client (both OSes) + Release Notes | `Releases/` |
+
+---
+
+#### Linux (`./scripts/build-linux.sh`)
+
+```bash
+./scripts/build-linux.sh [OPTIONS]
+```
+
+| Optional Argument | Default | Description |
+|---|---|---|
+| `--self-contained` | `false` (framework-dependent) | Bundles the .NET 8 runtime so the target machine does not need .NET installed. |
+| `--rid=<rid>` | *(host default)* | Sets an explicit .NET Runtime Identifier (e.g. `--rid=linux-x64`, `--rid=linux-arm64`). |
+| `--no-restore` | *(restore enabled)* | Skips `dotnet restore` (useful for offline builds when NuGet packages are already cached). |
+
+**Output:**
+- Archive: `dist/FolderSyncEr-linux-x64.tar.gz`
+- Staging folder: `dist/linux-x64/package/` (`foldersyncer-client`, `foldersyncer-server`, `appsettings.json`, `foldersyncer.desktop`, `icon.png`, `install.sh`, `foldersyncer-server.service`)
+- Intermediate publish folders: `dist/linux-x64/client-publish/` and `dist/linux-x64/server-publish/`
+
+---
+
+#### macOS (`./scripts/build-macos.sh`)
+
+Builds the Avalonia desktop client as a macOS `.app` bundle. Works natively on macOS and via cross-compilation from Linux.
+
+```bash
+./scripts/build-macos.sh [OPTIONS]
+```
+
+| Optional Argument | Default | Description |
+|---|---|---|
+| `--rid=osx-arm64` | `osx-arm64` | Builds for Apple Silicon Macs (M1/M2/M3/M4). |
+| `--rid=osx-x64` | `osx-arm64` | Builds for Intel Macs. |
+| `--all` | *(single RID)* | Builds both `osx-arm64` and `osx-x64` in one run (without double-incrementing the client build version). |
+| `--self-contained` | `true` | Bundles the .NET 8 runtime inside `FolderSyncEr.app`. |
+| `--framework-dependent` | `false` | Omits the .NET runtime (requires .NET 8 installed on the target Mac). |
+| `--no-restore` | *(restore enabled)* | Skips `dotnet restore` (only use after macOS runtime packs are already cached locally). |
+| `-h`, `--help` | — | Prints usage instructions and exits. |
+
+**Output (per RID):**
+- Archive: `dist/FolderSyncEr-Client-<rid>-<version>.tar.gz`
+- App bundle: `dist/<rid>/FolderSyncEr.app/` (`Contents/Info.plist`, `Contents/MacOS/FolderSyncEr.Client.App` + native `.dylib`s, `Contents/Resources/icon.png` and `AppIcon.icns` when built on macOS)
+- Intermediate publish folder: `dist/<rid>/client-publish/`
+
+**macOS Notes:**
+- When run on macOS, the script automatically generates `AppIcon.icns` (via `sips`/`iconutil`) and applies an ad-hoc signature (`codesign --force --deep --sign -`).
+- For unsigned / cross-compiled builds, extract the `.tar.gz`, drag `FolderSyncEr.app` to `/Applications`, and if Gatekeeper blocks first launch run:
+  ```bash
+  xattr -cr /Applications/FolderSyncEr.app
+  ```
+  *(or right-click `FolderSyncEr.app` → **Open**).*
+
+---
+
+#### Windows (`scripts\build-windows.ps1` & `scripts\build-windows.bat`)
+
+**PowerShell:**
+```powershell
+.\scripts\build-windows.ps1 [-SelfContained[:$true|$false]]
+```
+
+| Optional Argument | Default | Description |
+|---|---|---|
+| `-SelfContained` | `$true` | Produces standalone single-file `.exe` binaries bundling the .NET 8 runtime. Pass `-SelfContained:$false` for framework-dependent builds. |
+
+**Command Prompt (Batch):**
+```cmd
+scripts\build-windows.bat [--framework-dependent]
+```
+
+| Optional Argument | Default | Description |
+|---|---|---|
+| `--framework-dependent` | *(self-contained)* | Omits the .NET 8 runtime (requires .NET 8 installed on the target Windows machine). |
+
+**Output:**
+- Staging folder: `dist\win-x64\package\` (`FolderSyncEr.Client.exe`, `FolderSyncEr.Server.exe`, `appsettings.json`)
+- Intermediate publish folders: `dist\win-x64\client-publish\` and `dist\win-x64\server-publish\`
+
+---
+
+#### Automated Multi-Platform Release Builder (`./create-release.sh`)
+
+To generate clean, self-contained single-file release archives for both Linux (`linux-x64`) and Windows (`win-x64`) in a single step, run the release script from the repository root (wraps `./scripts/create-release.sh`, takes no arguments):
 
 ```bash
 ./create-release.sh
 ```
 
-This compiles self-contained, single-file executables for all platforms and produces exactly 5 files in the `Releases/` directory:
+This produces 5 files in the `Releases/` directory:
 
 | Filename | Description | Format |
 |---|---|---|
@@ -465,7 +559,7 @@ The release notes instructions are populated from the template in `packaging/tem
 
 ---
 
-### 3. Packaging & Deployment for Ubuntu / Linux (`linux-x64`)
+### 3. Deployment Details for Ubuntu / Linux (`linux-x64`)
 
 #### System Requirements
 - Ubuntu 20.04 LTS, 22.04 LTS, or 24.04 LTS (x86_64).
@@ -531,7 +625,7 @@ sudo journalctl -u foldersyncer-server -f
 
 ---
 
-### 3. Packaging & Deployment for Windows (`win-x64`)
+### 4. Deployment Details for Windows (`win-x64`)
 
 #### System Requirements
 - Windows 10 (version 1809 or higher), Windows 11, or Windows Server 2016+.

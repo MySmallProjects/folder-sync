@@ -14,6 +14,7 @@ public partial class ConnectionCheckViewModel : ViewModelBase
     private readonly IFileSyncApi _api;
     private readonly ISecretStore? _secretStore;
     private readonly ClientSettingsManager? _settingsManager;
+    private readonly Func<string, Task>? _onServerUrlSaved;
 
     [ObservableProperty]
     private string _serverUrl = "http://localhost:5000";
@@ -61,11 +62,16 @@ public partial class ConnectionCheckViewModel : ViewModelBase
 
     public bool HasSaveMessage => !string.IsNullOrWhiteSpace(SaveMessage);
 
-    public ConnectionCheckViewModel(IFileSyncApi api, ISecretStore? secretStore = null, ClientSettingsManager? settingsManager = null)
+    public ConnectionCheckViewModel(
+        IFileSyncApi api,
+        ISecretStore? secretStore = null,
+        ClientSettingsManager? settingsManager = null,
+        Func<string, Task>? onServerUrlSaved = null)
     {
         _api = api;
         _secretStore = secretStore;
         _settingsManager = settingsManager;
+        _onServerUrlSaved = onServerUrlSaved;
         _serverUrl = _api.ServerUrl;
     }
 
@@ -115,16 +121,23 @@ public partial class ConnectionCheckViewModel : ViewModelBase
         _api.ServerUrl = trimmed;
         ServerUrl = trimmed;
 
-        if (_secretStore != null)
+        if (_onServerUrlSaved != null)
         {
-            await _secretStore.SetSecretAsync(ServerUrlStoreKey, trimmed);
+            await _onServerUrlSaved(trimmed);
         }
-
-        if (_settingsManager != null)
+        else
         {
-            var current = await _settingsManager.LoadSettingsAsync();
-            current.ServerUrl = trimmed;
-            await _settingsManager.SaveSettingsAsync(current);
+            if (_secretStore != null)
+            {
+                await _secretStore.SetSecretAsync(ServerUrlStoreKey, trimmed);
+            }
+
+            if (_settingsManager != null)
+            {
+                var current = await _settingsManager.LoadSettingsAsync();
+                current.ServerUrl = trimmed;
+                await _settingsManager.SaveSettingsAsync(current);
+            }
         }
 
         SaveMessage = $"Server URL saved: {trimmed}";

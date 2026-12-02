@@ -11,15 +11,57 @@ using FolderSyncEr.Contracts;
 
 namespace FolderSyncEr.Client.App.ViewModels;
 
+public sealed record ServerLogSource(
+    string AccountId,
+    string AccountLabel,
+    IFileSyncApi Api,
+    bool IsConnected,
+    bool IsLoggedIn);
+
+public sealed record ServerLogEntry(
+    long Id,
+    DateTime TimestampUtc,
+    long? UserId,
+    string? DeviceId,
+    string Action,
+    string? Path,
+    string Result,
+    string? Message,
+    string? CorrelationId,
+    string? AccountId = null,
+    string? AccountLabel = null)
+{
+    public bool HasAccountLabel => !string.IsNullOrWhiteSpace(AccountLabel);
+
+    public static ServerLogEntry FromDto(ActivityLogDto dto, string? accountId = null, string? accountLabel = null)
+        => new(
+            dto.Id,
+            dto.TimestampUtc,
+            dto.UserId,
+            dto.DeviceId,
+            dto.Action,
+            dto.Path,
+            dto.Result,
+            dto.Message,
+            dto.CorrelationId,
+            accountId,
+            accountLabel);
+}
+
 public partial class LogsViewModel : ViewModelBase, IDisposable
 {
-    private readonly IFileSyncApi _api;
+    private readonly Func<IReadOnlyList<ServerLogSource>> _getSources;
     private readonly Func<bool>? _canPoll;
     private Timer? _autoRefreshTimer;
     private bool _isDisposed;
 
     [ObservableProperty]
-    private ObservableCollection<ActivityLogDto> _logs = new();
+    private ObservableCollection<ServerLogEntry> _logs = new();
+
+    public ObservableCollection<AccountFilterOption> AccountFilters { get; } = new();
+
+    [ObservableProperty]
+    private AccountFilterOption? _selectedAccountFilter;
 
     [ObservableProperty]
     private string _selectedActionFilter = "All";
@@ -63,9 +105,19 @@ public partial class LogsViewModel : ViewModelBase, IDisposable
     };
 
     public LogsViewModel(IFileSyncApi api, Func<bool>? canPoll = null)
+        : this(
+            () => new[] { new ServerLogSource("default", api.ServerUrl, api, true, true) },
+            canPoll)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+        ArgumentNullException.ThrowIfNull(api);
+    }
+
+    public LogsViewModel(Func<IReadOnlyList<ServerLogSource>> getSources, Func<bool>? canPoll = null)
+    {
+        _getSources = getSources ?? throw new ArgumentNullException(nameof(getSources));
         _canPoll = canPoll;
+
+        SyncAccountFilters(Array.Empty<(string, string)>());
 
         // Start auto-refresh timer (every 4 seconds)
         _autoRefreshTimer = new Timer(async _ =>
@@ -85,6 +137,30 @@ public partial class LogsViewModel : ViewModelBase, IDisposable
         }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4));
     }
 
+    public void SyncAccountFilters(IEnumerable<(string Id, string Label)> accounts)
+    {
+        var previousId = SelectedAccountFilter?.AccountId;
+        var list = new List<AccountFilterOption> { new(null, "All Servers") };
+        foreach (var (id, label) in accounts)
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                list.Add(new AccountFilterOption(id, string.IsNullOrWhiteSpace(label) ? id : label));
+            }
+        }
+
+        AccountFilters.Clear();
+        foreach (var opt in list)
+        {
+            AccountFilters.Add(opt);
+        }
+
+        SelectedAccountFilter = previousId != null
+            ? AccountFilters.FirstOrDefault(o => string.Equals(o.AccountId, previousId, StringComparison.OrdinalIgnoreCase)) ?? AccountFilters[0]
+            : AccountFilters[0];
+    }
+
+    partial void OnSelectedAccountFilterChanged(AccountFilterOption? value) => _ = LoadLogsAsync();
     partial void OnSelectedActionFilterChanged(string value) => _ = LoadLogsAsync();
     partial void OnSelectedResultFilterChanged(string value) => _ = LoadLogsAsync();
     partial void OnSearchQueryChanged(string value) => _ = LoadLogsAsync();
@@ -108,39 +184,91 @@ public partial class LogsViewModel : ViewModelBase, IDisposable
         {
             var action = SelectedActionFilter == "All" ? null : SelectedActionFilter;
             var result = SelectedResultFilter == "All" ? null : SelectedResultFilter;
+            var path = string.IsNullOrWhiteSpace(SearchQuery) ? null : SearchQuery.Trim();
 
-            var paged = await _api.GetLogsAsync(
-                page: 1,
-                pageSize: 100,
-                action: action,
-                result: result,
-                path: string.IsNullOrWhiteSpace(SearchQuery) ? null : SearchQuery.Trim());
+            var sources = _getSources()
+                .Where(s => s.IsConnected && s.IsLoggedIn)
+                .ToList();
 
-            void UpdateLogs()
+            var filterAccountId = SelectedAccountFilter?.AccountId;
+            if (!string.IsNullOrWhiteSpace(filterAccountId))
             {
-                Logs = new ObservableCollection<ActivityLogDto>(paged.Items);
-                StatusMessage = $"Loaded {Logs.Count} log entries (Total: {paged.TotalCount})";
+                sources = sources
+                    .Where(s => string.Equals(s.AccountId, filterAccountId, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
             }
 
-            if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+            if (sources.Count == 0)
             {
-                UpdateLogs();
+                void UpdateEmpty()
+                {
+                    Logs = new ObservableCollection<ServerLogEntry>();
+                    StatusMessage = "No connected & signed-in server available for logs.";
+                }
+                RunOnUi(UpdateEmpty);
+                return;
             }
-            else
+
+            var tasks = sources.Select(async source =>
             {
-                Avalonia.Threading.Dispatcher.UIThread.Post(UpdateLogs);
-            }
+                try
+                {
+                    var paged = await source.Api.GetLogsAsync(
+                        page: 1,
+                        pageSize: 100,
+                        action: action,
+                        result: result,
+                        path: path);
+                    var entries = paged.Items
+                        .Select(dto => ServerLogEntry.FromDto(dto, source.AccountId, source.AccountLabel))
+                        .ToList();
+                    return (Entries: entries, Total: paged.TotalCount, Error: (string?)null);
+                }
+                catch (Exception ex)
+                {
+                    return (Entries: new List<ServerLogEntry>(), Total: 0, Error: ex.Message);
+                }
+            });
+
+            var results = await Task.WhenAll(tasks);
+            var combined = results
+                .SelectMany(r => r.Entries)
+                .OrderByDescending(e => e.TimestampUtc)
+                .Take(100)
+                .ToList();
+            var totalCount = results.Sum(r => r.Total);
+            var errors = results.Where(r => !string.IsNullOrWhiteSpace(r.Error)).Select(r => r.Error!).ToList();
+
+            RunOnUi(() =>
+            {
+                Logs = new ObservableCollection<ServerLogEntry>(combined);
+                StatusMessage = errors.Count > 0 && combined.Count == 0
+                    ? $"Failed to fetch logs: {errors[0]}"
+                    : $"Loaded {Logs.Count} log entries (Total: {totalCount})";
+            });
         }
         catch (Exception ex)
         {
             if (!silent)
             {
-                StatusMessage = $"Failed to fetch logs: {ex.Message}";
+                RunOnUi(() => StatusMessage = $"Failed to fetch logs: {ex.Message}");
             }
         }
         finally
         {
-            if (!silent) IsLoading = false;
+            if (!silent) RunOnUi(() => IsLoading = false);
+        }
+    }
+
+    private static void RunOnUi(Action action)
+    {
+        if (Avalonia.Application.Current == null || Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(action);
         }
     }
 
@@ -157,4 +285,3 @@ public partial class LogsViewModel : ViewModelBase, IDisposable
         _autoRefreshTimer = null;
     }
 }
-

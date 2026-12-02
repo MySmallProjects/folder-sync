@@ -12,8 +12,8 @@
     <GenerateAssemblyFileVersionAttribute>false</GenerateAssemblyFileVersionAttribute>
     <GenerateAssemblyInformationalVersionAttribute>false</GenerateAssemblyInformationalVersionAttribute>
     <VersionMajor>1</VersionMajor>
-    <VersionMinor>6</VersionMinor>
-    <RuntimeIdentifiers>linux-x64;win-x64</RuntimeIdentifiers>
+    <VersionMinor>7</VersionMinor>
+    <RuntimeIdentifiers>linux-x64;win-x64;osx-arm64;osx-x64</RuntimeIdentifiers>
     <BuildVersionFile>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\build.client.version'))</BuildVersionFile>
   </PropertyGroup>
 

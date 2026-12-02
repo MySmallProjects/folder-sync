@@ -24,12 +24,20 @@ public class ActivitySegment
     }
 }
 
+public sealed record AccountFilterOption(string? AccountId, string DisplayName)
+{
+    public override string ToString() => DisplayName;
+}
+
 public partial class ActivityItemViewModel : ViewModelBase
 {
     public string Id { get; }
     public string Activity { get; }
     public DateTime TimestampUtc { get; }
     public string? Category { get; }
+    public string? AccountId { get; }
+    public string? AccountLabel { get; private set; }
+    public bool HasAccountLabel => !string.IsNullOrWhiteSpace(AccountLabel);
     public IReadOnlyList<ActivitySegment> Segments { get; }
 
     [ObservableProperty]
@@ -101,6 +109,8 @@ public partial class ActivityItemViewModel : ViewModelBase
         TimestampEndUtc = record.TimestampEndUtc;
         RepeatCount = record.RepeatCount;
         Category = record.Category;
+        AccountId = record.AccountId;
+        AccountLabel = record.AccountLabel;
         SyncDetails = record.SyncDetails;
         ConflictDetails = record.ConflictDetails;
         _openDetailsAction = openDetailsAction;
@@ -115,6 +125,12 @@ public partial class ActivityItemViewModel : ViewModelBase
         RepeatCount = record.RepeatCount;
         SyncDetails = record.SyncDetails;
         ConflictDetails = record.ConflictDetails;
+        if (!string.IsNullOrWhiteSpace(record.AccountLabel) && !string.Equals(AccountLabel, record.AccountLabel, StringComparison.Ordinal))
+        {
+            AccountLabel = record.AccountLabel;
+            OnPropertyChanged(nameof(AccountLabel));
+            OnPropertyChanged(nameof(HasAccountLabel));
+        }
         RefreshWhen(nowUtc);
     }
 
@@ -368,6 +384,12 @@ public partial class ActivitiesViewModel : ViewModelBase
 
     public ObservableCollection<ActivityItemViewModel> Activities { get; } = new();
     public ObservableCollection<ActivityItemViewModel> FilteredActivities { get; } = new();
+    public ObservableCollection<AccountFilterOption> AccountFilters { get; } = new();
+
+    [ObservableProperty]
+    private AccountFilterOption? _selectedAccountFilter;
+
+    partial void OnSelectedAccountFilterChanged(AccountFilterOption? value) => ApplyFilter();
 
     [ObservableProperty]
     private string _searchText = string.Empty;
@@ -443,10 +465,50 @@ public partial class ActivitiesViewModel : ViewModelBase
             Activities.Add(new ActivityItemViewModel(record, now, OpenSyncDetails, OpenConflictDetails));
         }
 
+        SyncAccountFilters(Array.Empty<(string, string)>());
         ApplyFilter();
 
         _activityService.ActivityAdded += OnActivityAdded;
         _activityService.ActivityUpdated += OnActivityUpdated;
+    }
+
+    public void SyncAccountFilters(IEnumerable<(string Id, string Label)> accounts)
+    {
+        var previousSelectedId = SelectedAccountFilter?.AccountId;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var options = new List<AccountFilterOption>
+        {
+            new(null, "All Accounts")
+        };
+
+        foreach (var (id, label) in accounts)
+        {
+            if (!string.IsNullOrWhiteSpace(id) && seen.Add(id))
+            {
+                options.Add(new AccountFilterOption(id, string.IsNullOrWhiteSpace(label) ? id : label));
+            }
+        }
+
+        // Also include any historical accounts present in loaded activities
+        foreach (var act in Activities)
+        {
+            if (!string.IsNullOrWhiteSpace(act.AccountId) && seen.Add(act.AccountId))
+            {
+                options.Add(new AccountFilterOption(
+                    act.AccountId,
+                    !string.IsNullOrWhiteSpace(act.AccountLabel) ? act.AccountLabel! : act.AccountId));
+            }
+        }
+
+        AccountFilters.Clear();
+        foreach (var opt in options)
+        {
+            AccountFilters.Add(opt);
+        }
+
+        SelectedAccountFilter = previousSelectedId != null
+            ? AccountFilters.FirstOrDefault(o => string.Equals(o.AccountId, previousSelectedId, StringComparison.OrdinalIgnoreCase)) ?? AccountFilters[0]
+            : AccountFilters[0];
     }
 
     private void OnActivityAdded(object? sender, ActivityRecord record)
@@ -455,6 +517,13 @@ public partial class ActivitiesViewModel : ViewModelBase
         {
             var item = new ActivityItemViewModel(record, openDetailsAction: OpenSyncDetails, openConflictDetailsAction: OpenConflictDetails);
             Activities.Insert(0, item);
+            if (!string.IsNullOrWhiteSpace(record.AccountId) &&
+                !AccountFilters.Any(f => string.Equals(f.AccountId, record.AccountId, StringComparison.OrdinalIgnoreCase)))
+            {
+                AccountFilters.Add(new AccountFilterOption(
+                    record.AccountId,
+                    !string.IsNullOrWhiteSpace(record.AccountLabel) ? record.AccountLabel! : record.AccountId));
+            }
             ApplyFilter();
         }
 
@@ -508,10 +577,20 @@ public partial class ActivitiesViewModel : ViewModelBase
     {
         FilteredActivities.Clear();
         var query = SearchText?.Trim();
+        var accountIdFilter = SelectedAccountFilter?.AccountId;
 
-        var matches = string.IsNullOrEmpty(query)
-            ? Activities
-            : Activities.Where(a => a.Activity.Contains(query, StringComparison.OrdinalIgnoreCase));
+        IEnumerable<ActivityItemViewModel> matches = Activities;
+        if (!string.IsNullOrWhiteSpace(accountIdFilter))
+        {
+            matches = matches.Where(a => string.Equals(a.AccountId, accountIdFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrEmpty(query))
+        {
+            matches = matches.Where(a =>
+                a.Activity.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(a.AccountLabel) && a.AccountLabel.Contains(query, StringComparison.OrdinalIgnoreCase)));
+        }
 
         foreach (var match in matches)
         {

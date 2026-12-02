@@ -24,6 +24,14 @@ internal class Program
 
         TaskScheduler.UnobservedTaskException += (s, e) =>
         {
+            // Ignore benign Avalonia Linux D-Bus global menu probe on desktops without com.canonical.AppMenu.Registrar
+            if (e.Exception.Flatten().InnerExceptions.All(ex =>
+                ex.Message.Contains("com.canonical.AppMenu.Registrar", StringComparison.OrdinalIgnoreCase)))
+            {
+                e.SetObserved();
+                return;
+            }
+
             var msg = $"[UNOBSERVED TASK EXCEPTION] {DateTime.UtcNow:O} {e.Exception}";
             Console.Error.WriteLine(msg);
             try { File.WriteAllText("crash.log", msg); } catch { }
@@ -46,7 +54,6 @@ internal class Program
             // Platform & Secrets
             services.AddSingleton<ClientSettingsManager>();
             services.AddSingleton<INetworkConnectivityService, NetworkConnectivityService>();
-            services.AddSingleton<BackoffRetryPolicy>();
             services.AddSingleton<IClientActivityService, ClientActivityService>();
             services.AddSingleton<ISecretStore>(sp =>
             {
@@ -54,78 +61,28 @@ internal class Program
                 return SecretStoreFactory.Create(logger);
             });
 
-            // API & Auth
-            services.AddSingleton<AuthTokenManager>();
-            services.AddTransient<AuthHeaderHandler>();
-
-            services.AddHttpClient("FileSyncApi")
-                .ConfigurePrimaryHttpMessageHandler(sp =>
-                {
-                    var settingsManager = sp.GetService<ClientSettingsManager>();
-                    var handler = new System.Net.Http.SocketsHttpHandler();
-                    handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, sslErrors) =>
-                    {
-                        if (sslErrors == System.Net.Security.SslPolicyErrors.None)
-                        {
-                            return true;
-                        }
-
-                        if (settingsManager != null)
-                        {
-                            try
-                            {
-                                var settings = settingsManager.LoadSettings();
-                                if (settings.AllowUntrustedCertificates)
-                                {
-                                    return true;
-                                }
-                            }
-                            catch { }
-                        }
-
-                        return false;
-                    };
-                    return handler;
-                })
-                .AddHttpMessageHandler<AuthHeaderHandler>();
-
-            services.AddSingleton<IFileSyncApi>(sp =>
+            // Multi-account API Factory
+            services.AddSingleton<IAccountApiFactory>(sp =>
             {
-                var factory = sp.GetRequiredService<System.Net.Http.IHttpClientFactory>();
-                var httpClient = factory.CreateClient("FileSyncApi");
-                var tokenManager = sp.GetRequiredService<AuthTokenManager>();
-                var logger = sp.GetRequiredService<ILogger<FileSyncApiClient>>();
-                var settingsManager = sp.GetService<ClientSettingsManager>();
-
-                var client = new FileSyncApiClient(httpClient, tokenManager, logger);
-
-                if (settingsManager != null)
-                {
-                    try
-                    {
-                        var settings = settingsManager.LoadSettings();
-                        if (!string.IsNullOrWhiteSpace(settings.ServerUrl))
-                        {
-                            client.ServerUrl = settings.ServerUrl;
-                        }
-                    }
-                    catch { }
-                }
-
-                return client;
+                var secretStore = sp.GetRequiredService<ISecretStore>();
+                var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+                return new AccountApiFactory(secretStore, loggerFactory);
             });
 
-            // ViewModels
-            services.AddTransient<ConnectionCheckViewModel>();
-            services.AddTransient<LoginViewModel>();
-            services.AddTransient<FolderSelectionViewModel>();
-            services.AddTransient<ActivitiesViewModel>();
-            services.AddTransient<MainWindowViewModel>();
+            // Main ViewModel
+            services.AddTransient<MainWindowViewModel>(sp => new MainWindowViewModel(
+                secretStore: sp.GetRequiredService<ISecretStore>(),
+                accountApiFactory: sp.GetRequiredService<IAccountApiFactory>(),
+                settingsManager: sp.GetRequiredService<ClientSettingsManager>(),
+                loggerFactory: sp.GetRequiredService<ILoggerFactory>(),
+                networkConnectivity: sp.GetRequiredService<INetworkConnectivityService>(),
+                activityService: sp.GetRequiredService<IClientActivityService>(),
+                baseLogsDirectory: fileLoggerProvider.LogsDirectory));
 
             App.Services = services.BuildServiceProvider();
 
             var startupLogger = App.Services.GetRequiredService<ILogger<Program>>();
-            startupLogger.LogInformation("FolderSyncEr Client started. Log file: {LogFilePath}", fileLoggerProvider.GetCurrentLogPath());
+            startupLogger.LogInformation("FolderSyncEr Client started. App log file: {LogFilePath}", fileLoggerProvider.GetCurrentLogPath());
 
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
@@ -141,5 +98,6 @@ internal class Program
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            .With(new X11PlatformOptions { UseDBusMenu = false })
             .LogToTrace();
 }

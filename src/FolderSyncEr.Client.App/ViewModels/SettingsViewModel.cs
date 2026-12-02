@@ -13,7 +13,7 @@ namespace FolderSyncEr.Client.App.ViewModels;
 
 public partial class SettingsViewModel : ViewModelBase
 {
-    private readonly IFileSyncApi _api;
+    private readonly Func<IFileSyncApi?> _getApi;
     private readonly ISecretStore _secretStore;
     private readonly ClientSettingsManager _settingsManager;
     private readonly Func<string?> _getSyncFolder;
@@ -140,8 +140,19 @@ public partial class SettingsViewModel : ViewModelBase
         Func<string?> getSyncFolder,
         Func<string, Task> setSyncFolder,
         Action<ConflictPolicy> setConflictPolicy)
+        : this(() => api ?? throw new ArgumentNullException(nameof(api)), secretStore, settingsManager, getSyncFolder, setSyncFolder, setConflictPolicy)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public SettingsViewModel(
+        Func<IFileSyncApi?> getApi,
+        ISecretStore secretStore,
+        ClientSettingsManager settingsManager,
+        Func<string?> getSyncFolder,
+        Func<string, Task> setSyncFolder,
+        Action<ConflictPolicy> setConflictPolicy)
+    {
+        _getApi = getApi ?? throw new ArgumentNullException(nameof(getApi));
         _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
         _settingsManager = settingsManager ?? new ClientSettingsManager();
         _getSyncFolder = getSyncFolder ?? throw new ArgumentNullException(nameof(getSyncFolder));
@@ -150,7 +161,7 @@ public partial class SettingsViewModel : ViewModelBase
 
         CurrentSyncFolder = _getSyncFolder() ?? string.Empty;
         NewSyncFolderInput = CurrentSyncFolder;
-        ServerUrl = _api.ServerUrl;
+        ServerUrl = _getApi()?.ServerUrl ?? string.Empty;
         SettingsFilePath = _settingsManager.SettingsFilePath;
         var configDir = Path.GetDirectoryName(_settingsManager.SettingsFilePath);
         var logsDir = !string.IsNullOrEmpty(configDir) ? Path.Combine(configDir, "Logs") : null;
@@ -269,7 +280,11 @@ public partial class SettingsViewModel : ViewModelBase
             return;
         }
 
-        _api.ServerUrl = trimmed;
+        var api = _getApi();
+        if (api != null)
+        {
+            api.ServerUrl = trimmed;
+        }
         ServerUrl = trimmed;
         await _secretStore.SetSecretAsync("ConfiguredServerUrl", trimmed);
         await PersistCurrentSettingsAsync();
@@ -412,11 +427,18 @@ public partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     public async Task DownloadArchiveAsync(string? customTargetDirectory = null)
     {
+        var api = _getApi();
+        if (api == null)
+        {
+            StatusMessage = "Select an account first to export its server archive.";
+            return;
+        }
+
         IsDownloadingArchive = true;
         StatusMessage = "Exporting server files archive...";
         try
         {
-            using var stream = await _api.ExportFolderZipAsync();
+            using var stream = await api.ExportFolderZipAsync();
             var targetDir = !string.IsNullOrWhiteSpace(customTargetDirectory)
                 ? customTargetDirectory
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");

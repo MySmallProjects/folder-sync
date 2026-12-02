@@ -384,22 +384,59 @@ public static class FileEndpoints
                 .Select(u => u.Username)
                 .FirstOrDefaultAsync(ct) ?? userId.ToString();
 
-            var files = await db.Files.AsNoTracking()
-                .Where(f => f.UserId == userId && !f.IsDeleted && !f.IsDirectory)
+            var items = await db.Files.AsNoTracking()
+                .Where(f => f.UserId == userId && !f.IsDeleted)
+                .OrderByDescending(f => f.IsDirectory)
+                .ThenBy(f => f.Path)
                 .ToListAsync(ct);
+
+            var fileIds = items.Where(i => !i.IsDirectory).Select(i => i.Id).ToList();
+            var versionBlobPaths = fileIds.Count > 0
+                ? await db.FileVersions.AsNoTracking()
+                    .Where(v => fileIds.Contains(v.FileId))
+                    .Select(v => new { v.FileId, v.Version, v.BlobRelativePath })
+                    .ToListAsync(ct)
+                : [];
+            var blobPathMap = versionBlobPaths
+                .GroupBy(v => (v.FileId, v.Version))
+                .ToDictionary(g => g.Key, g => g.First().BlobRelativePath);
 
             var memStream = new MemoryStream();
             using (var archive = new System.IO.Compression.ZipArchive(memStream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
             {
-                foreach (var file in files)
+                var addedDirs = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var item in items)
                 {
-                    var entry = archive.CreateEntry(file.Path, System.IO.Compression.CompressionLevel.Fastest);
-                    entry.LastWriteTime = file.LastModifiedUtc;
+                    var normalizedPath = item.Path.Replace('\\', '/').Trim('/');
+                    if (string.IsNullOrWhiteSpace(normalizedPath))
+                    {
+                        continue;
+                    }
+
+                    if (item.IsDirectory)
+                    {
+                        var dirEntryName = normalizedPath + "/";
+                        if (addedDirs.Add(dirEntryName))
+                        {
+                            var dirEntry = archive.CreateEntry(dirEntryName, System.IO.Compression.CompressionLevel.NoCompression);
+                            dirEntry.LastWriteTime = item.LastModifiedUtc;
+                        }
+                        continue;
+                    }
+
+                    var entry = archive.CreateEntry(normalizedPath, System.IO.Compression.CompressionLevel.Fastest);
+                    entry.LastWriteTime = item.LastModifiedUtc;
                     using var entryStream = entry.Open();
                     try
                     {
-                        var relativeBlobPath = blobStorage.GetBlobRelativePath(username, file.Id, file.Version);
-                        using var blobStream = blobStorage.OpenRead(relativeBlobPath);
+                        var relativeBlobPath = blobPathMap.TryGetValue((item.Id, item.Version), out var recordedPath) && !string.IsNullOrWhiteSpace(recordedPath)
+                            ? recordedPath
+                            : blobStorage.GetBlobRelativePath(username, item.Id, item.Version);
+
+                        using var blobStream = blobStorage.OpenRead(relativeBlobPath)
+                            ?? blobStorage.OpenRead(Path.Combine(userId.ToString(), item.Id.Length >= 2 ? item.Id[..2] : "00", item.Id, $"{item.Version}.blob"));
+
                         if (blobStream != null)
                         {
                             await blobStream.CopyToAsync(entryStream, ct);

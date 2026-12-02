@@ -21,10 +21,11 @@ public partial class DeletedFilesViewModel : ViewModelBase
 {
     private const int MaxCopyNameAttempts = 20;
 
-    private readonly IFileSyncApi _api;
+    private readonly Func<IFileSyncApi?> _getApi;
     private readonly Func<string?> _getSyncFolder;
     private readonly Func<Task> _requestSync;
     private readonly IClientActivityService? _activityService;
+    private readonly Func<(string? Id, string? Label)>? _getAccountTag;
     private readonly List<DeletedItemViewModel> _allItems = new();
     private Func<Task>? _pendingConfirmAction;
 
@@ -65,11 +66,29 @@ public partial class DeletedFilesViewModel : ViewModelBase
     public Avalonia.Media.IBrush StatusBrush => Avalonia.Media.Brush.Parse(StatusColor);
 
     public DeletedFilesViewModel(IFileSyncApi api, Func<string?> getSyncFolder, Func<Task> requestSync, IClientActivityService? activityService = null)
+        : this(() => api ?? throw new ArgumentNullException(nameof(api)), getSyncFolder, requestSync, activityService, null)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public DeletedFilesViewModel(
+        Func<IFileSyncApi?> getApi,
+        Func<string?> getSyncFolder,
+        Func<Task> requestSync,
+        IClientActivityService? activityService = null,
+        Func<(string? Id, string? Label)>? getAccountTag = null)
+    {
+        _getApi = getApi ?? throw new ArgumentNullException(nameof(getApi));
         _getSyncFolder = getSyncFolder ?? throw new ArgumentNullException(nameof(getSyncFolder));
         _requestSync = requestSync ?? throw new ArgumentNullException(nameof(requestSync));
         _activityService = activityService;
+        _getAccountTag = getAccountTag;
+    }
+
+    private void LogScopedActivity(string message, string category)
+    {
+        if (_activityService == null) return;
+        var tag = _getAccountTag?.Invoke() ?? (null, null);
+        _activityService.LogActivity(message, category, accountId: tag.Id, accountLabel: tag.Label);
     }
 
     partial void OnSearchQueryChanged(string value) => ApplyFilter();
@@ -96,10 +115,17 @@ public partial class DeletedFilesViewModel : ViewModelBase
     [RelayCommand]
     public async Task RefreshAsync()
     {
+        var api = _getApi();
+        if (api == null)
+        {
+            RunOnUI(Clear);
+            return;
+        }
+
         RunOnUI(() => IsLoading = true);
         try
         {
-            var deleted = await _api.ListDeletedItemsAsync();
+            var deleted = await api.ListDeletedItemsAsync();
             var built = deleted.Select(dto => new DeletedItemViewModel(dto, RestoreAsync, RequestPurge)).ToList();
             RunOnUI(() =>
             {
@@ -142,6 +168,9 @@ public partial class DeletedFilesViewModel : ViewModelBase
     /// </summary>
     public async Task RestoreAsync(DeletedItemViewModel item)
     {
+        var api = _getApi();
+        if (api == null) return;
+
         if (IsBusy) return;
         IsBusy = true;
         try
@@ -165,7 +194,7 @@ public partial class DeletedFilesViewModel : ViewModelBase
                     continue;
                 }
 
-                result = await _api.RestoreDeletedItemAsync(item.Id, targetPath);
+                result = await api.RestoreDeletedItemAsync(item.Id, targetPath);
 
                 // The copy name was taken on the server: try the next numbered name
                 if (result.IsConflict && targetPath != null && attempt < MaxCopyNameAttempts)
@@ -190,7 +219,7 @@ public partial class DeletedFilesViewModel : ViewModelBase
                 : $"'{item.Path}' already exists locally, so it was restored as '{restoredPath}'{countText}.",
                 isError: false);
 
-            _activityService?.LogActivity($"Restored {Path.GetFileName(restoredPath)}", "File");
+            LogScopedActivity($"Restored {Path.GetFileName(restoredPath)}", "File");
 
             await RefreshAsync();
 
@@ -225,11 +254,13 @@ public partial class DeletedFilesViewModel : ViewModelBase
             $"This permanently deletes {what} from the server, including all stored versions. This cannot be undone.",
             async () =>
             {
-                var result = await _api.PurgeDeletedItemAsync(item.Id);
+                var api = _getApi();
+                if (api == null) return;
+                var result = await api.PurgeDeletedItemAsync(item.Id);
                 if (result.IsSuccess && result.Value != null)
                 {
                     SetStatus($"Permanently deleted '{item.Path}' ({FormatSize(result.Value.FreedBytes)} freed).", isError: false);
-                    _activityService?.LogActivity($"You deleted {item.Name} forever", "File");
+                    LogScopedActivity($"You deleted {item.Name} forever", "File");
                 }
                 else
                 {
@@ -249,9 +280,11 @@ public partial class DeletedFilesViewModel : ViewModelBase
             $"This permanently deletes all {_allItems.Count} deleted item(s) from the server, including all stored versions. This cannot be undone.",
             async () =>
             {
-                var result = await _api.EmptyTrashAsync();
+                var api = _getApi();
+                if (api == null) return;
+                var result = await api.EmptyTrashAsync();
                 SetStatus($"Trash emptied: {result.PurgedCount} item(s) permanently deleted ({FormatSize(result.FreedBytes)} freed).", isError: false);
-                _activityService?.LogActivity("Trash emptied", "File");
+                LogScopedActivity("Trash emptied", "File");
                 await RefreshAsync();
             });
     }

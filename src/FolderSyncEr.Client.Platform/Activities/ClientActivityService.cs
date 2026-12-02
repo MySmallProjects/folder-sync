@@ -16,6 +16,8 @@ public record ActivityRecord
     public DateTime? TimestampEndUtc { get; init; }
     public int RepeatCount { get; init; } = 1;
     public string? Category { get; init; }
+    public string? AccountId { get; init; }
+    public string? AccountLabel { get; init; }
     public SyncRunDetails? SyncDetails { get; init; }
     public ConflictActivityDetails? ConflictDetails { get; init; }
 
@@ -27,8 +29,76 @@ public interface IClientActivityService : IDisposable
     event EventHandler<ActivityRecord>? ActivityAdded;
     event EventHandler<ActivityRecord>? ActivityUpdated;
     IReadOnlyList<ActivityRecord> GetActivities();
-    void LogActivity(string activity, string? category = null, DateTime? timestampUtc = null, SyncRunDetails? syncDetails = null, ConflictActivityDetails? conflictDetails = null);
+    void LogActivity(
+        string activity,
+        string? category = null,
+        DateTime? timestampUtc = null,
+        SyncRunDetails? syncDetails = null,
+        ConflictActivityDetails? conflictDetails = null,
+        string? accountId = null,
+        string? accountLabel = null);
     Task SaveAsync();
+}
+
+/// <summary>
+/// Wraps a shared <see cref="IClientActivityService"/> so all activities logged through it
+/// are automatically tagged with a specific account's ID and display label.
+/// </summary>
+public sealed class ScopedClientActivityService : IClientActivityService
+{
+    private readonly IClientActivityService _inner;
+    private readonly Func<string?> _getAccountId;
+    private readonly Func<string?> _getAccountLabel;
+
+    public ScopedClientActivityService(
+        IClientActivityService inner,
+        Func<string?> getAccountId,
+        Func<string?> getAccountLabel)
+    {
+        _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        _getAccountId = getAccountId ?? throw new ArgumentNullException(nameof(getAccountId));
+        _getAccountLabel = getAccountLabel ?? throw new ArgumentNullException(nameof(getAccountLabel));
+    }
+
+    public event EventHandler<ActivityRecord>? ActivityAdded
+    {
+        add => _inner.ActivityAdded += value;
+        remove => _inner.ActivityAdded -= value;
+    }
+
+    public event EventHandler<ActivityRecord>? ActivityUpdated
+    {
+        add => _inner.ActivityUpdated += value;
+        remove => _inner.ActivityUpdated -= value;
+    }
+
+    public IReadOnlyList<ActivityRecord> GetActivities() => _inner.GetActivities();
+
+    public void LogActivity(
+        string activity,
+        string? category = null,
+        DateTime? timestampUtc = null,
+        SyncRunDetails? syncDetails = null,
+        ConflictActivityDetails? conflictDetails = null,
+        string? accountId = null,
+        string? accountLabel = null)
+    {
+        _inner.LogActivity(
+            activity,
+            category,
+            timestampUtc,
+            syncDetails,
+            conflictDetails,
+            accountId ?? _getAccountId(),
+            accountLabel ?? _getAccountLabel());
+    }
+
+    public Task SaveAsync() => _inner.SaveAsync();
+
+    public void Dispose()
+    {
+        // Do not dispose the shared inner service
+    }
 }
 
 public class ClientActivityService : IClientActivityService
@@ -40,6 +110,7 @@ public class ClientActivityService : IClientActivityService
     private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
     private DateTime _lastLoggedUtc = DateTime.MinValue;
     private string _lastLoggedActivity = string.Empty;
+    private string? _lastLoggedAccountId;
     private Timer? _debounceSaveTimer;
     private bool _isDisposed;
 
@@ -109,7 +180,14 @@ public class ClientActivityService : IClientActivityService
         }
     }
 
-    public void LogActivity(string activity, string? category = null, DateTime? timestampUtc = null, SyncRunDetails? syncDetails = null, ConflictActivityDetails? conflictDetails = null)
+    public void LogActivity(
+        string activity,
+        string? category = null,
+        DateTime? timestampUtc = null,
+        SyncRunDetails? syncDetails = null,
+        ConflictActivityDetails? conflictDetails = null,
+        string? accountId = null,
+        string? accountLabel = null)
     {
         if (string.IsNullOrWhiteSpace(activity))
             return;
@@ -118,22 +196,25 @@ public class ClientActivityService : IClientActivityService
 
         lock (_lock)
         {
-            // If the latest activity is a sync event with identical text, collapse by updating TimestampEndUtc and RepeatCount
+            // If the latest activity is a sync event with identical text for the same account, collapse by updating TimestampEndUtc and RepeatCount
             var isSyncEvent = string.Equals(category, "Sync", StringComparison.OrdinalIgnoreCase) || syncDetails != null;
             if (isSyncEvent && _activities.Count > 0)
             {
                 var latest = _activities[0];
                 var isLatestSync = string.Equals(latest.Category, "Sync", StringComparison.OrdinalIgnoreCase) || latest.SyncDetails != null;
-                if (isLatestSync && string.Equals(latest.Activity, activity.Trim(), StringComparison.OrdinalIgnoreCase))
+                var sameAccount = string.Equals(latest.AccountId, accountId, StringComparison.OrdinalIgnoreCase);
+                if (isLatestSync && sameAccount && string.Equals(latest.Activity, activity.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     var updated = latest with
                     {
                         TimestampEndUtc = now,
                         RepeatCount = latest.RepeatCount + 1,
-                        SyncDetails = syncDetails ?? latest.SyncDetails
+                        SyncDetails = syncDetails ?? latest.SyncDetails,
+                        AccountLabel = accountLabel ?? latest.AccountLabel
                     };
                     _activities[0] = updated;
                     _lastLoggedActivity = activity;
+                    _lastLoggedAccountId = accountId;
                     _lastLoggedUtc = now;
                     ActivityUpdated?.Invoke(this, updated);
                     ScheduleSave();
@@ -141,16 +222,18 @@ public class ClientActivityService : IClientActivityService
                 }
             }
 
-            // Debounce duplicate non-sync events within 3 seconds
+            // Debounce duplicate non-sync events for the same account within 3 seconds
             if (syncDetails == null &&
                 conflictDetails == null &&
                 string.Equals(_lastLoggedActivity, activity, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_lastLoggedAccountId, accountId, StringComparison.OrdinalIgnoreCase) &&
                 (now - _lastLoggedUtc).TotalSeconds < 3.0)
             {
                 return;
             }
 
             _lastLoggedActivity = activity;
+            _lastLoggedAccountId = accountId;
             _lastLoggedUtc = now;
 
             var record = new ActivityRecord
@@ -160,6 +243,8 @@ public class ClientActivityService : IClientActivityService
                 TimestampEndUtc = null,
                 RepeatCount = 1,
                 Category = category,
+                AccountId = accountId,
+                AccountLabel = accountLabel,
                 SyncDetails = syncDetails,
                 ConflictDetails = conflictDetails
             };

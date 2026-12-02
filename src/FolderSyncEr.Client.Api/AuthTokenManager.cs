@@ -26,16 +26,20 @@ public class AuthSession
 
 public class AuthTokenManager
 {
-    private const string SessionKey = "AuthSession";
+    private const string LegacySessionKey = "AuthSession";
     private const string DeviceIdKey = "DeviceId";
 
     private readonly ISecretStore _secretStore;
     private readonly ILogger<AuthTokenManager> _logger;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly string _sessionKey;
+    private readonly bool _canFallbackToLegacyKey;
 
     private AuthSession? _currentSession;
     private string? _deviceId;
 
+    public string? AccountId { get; }
+    public string SessionStorageKey => _sessionKey;
     public AuthSession? CurrentSession => _currentSession;
     public string? CachedDeviceId => _deviceId;
 
@@ -44,10 +48,21 @@ public class AuthTokenManager
     /// </summary>
     public event EventHandler? SessionExpired;
 
-    public AuthTokenManager(ISecretStore secretStore, ILogger<AuthTokenManager> logger)
+    public AuthTokenManager(ISecretStore secretStore, ILogger<AuthTokenManager> logger, string? accountId = null)
     {
         _secretStore = secretStore;
         _logger = logger;
+        AccountId = string.IsNullOrWhiteSpace(accountId) ? null : accountId.Trim();
+        _sessionKey = AccountId == null
+            ? LegacySessionKey
+            : $"{LegacySessionKey}_{SanitizeKey(AccountId)}";
+        _canFallbackToLegacyKey = string.Equals(AccountId, AccountConfig.DefaultLegacyAccountId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string SanitizeKey(string raw)
+    {
+        var chars = raw.Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_').ToArray();
+        return new string(chars);
     }
 
     public async Task<string> GetOrCreateDeviceIdAsync(CancellationToken ct = default)
@@ -76,7 +91,18 @@ public class AuthTokenManager
             return _currentSession;
         }
 
-        var json = await _secretStore.GetSecretAsync(SessionKey, ct);
+        var json = await _secretStore.GetSecretAsync(_sessionKey, ct);
+        if (string.IsNullOrWhiteSpace(json) && _canFallbackToLegacyKey)
+        {
+            json = await _secretStore.GetSecretAsync(LegacySessionKey, ct);
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                // Migrate legacy single-account session to scoped default account key
+                await _secretStore.SetSecretAsync(_sessionKey, json, ct);
+                await _secretStore.DeleteSecretAsync(LegacySessionKey, ct);
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(json))
         {
             return null;
@@ -98,7 +124,7 @@ public class AuthTokenManager
     {
         _currentSession = session;
         var json = JsonSerializer.Serialize(session);
-        await _secretStore.SetSecretAsync(SessionKey, json, ct);
+        await _secretStore.SetSecretAsync(_sessionKey, json, ct);
     }
 
     public async Task UpdateServerUrlAsync(string serverUrl, CancellationToken ct = default)
@@ -119,7 +145,11 @@ public class AuthTokenManager
     public async Task ClearSessionAsync(CancellationToken ct = default)
     {
         _currentSession = null;
-        await _secretStore.DeleteSecretAsync(SessionKey, ct);
+        await _secretStore.DeleteSecretAsync(_sessionKey, ct);
+        if (_canFallbackToLegacyKey)
+        {
+            await _secretStore.DeleteSecretAsync(LegacySessionKey, ct);
+        }
     }
 
     public async Task<string?> GetValidAccessTokenAsync(

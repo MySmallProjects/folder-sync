@@ -12,6 +12,7 @@ public partial class NotesViewModel : ViewModelBase
     private const string NotesFileName = "notes.txt";
     private readonly Func<string?> _getSyncFolderPath;
     private readonly IClientActivityService? _activityService;
+    private readonly Func<(string? Id, string? Label)>? _getAccountTag;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSave))]
@@ -48,10 +49,14 @@ public partial class NotesViewModel : ViewModelBase
         }
     }
 
-    public NotesViewModel(Func<string?> getSyncFolderPath, IClientActivityService? activityService = null)
+    public NotesViewModel(
+        Func<string?> getSyncFolderPath,
+        IClientActivityService? activityService = null,
+        Func<(string? Id, string? Label)>? getAccountTag = null)
     {
         _getSyncFolderPath = getSyncFolderPath ?? throw new ArgumentNullException(nameof(getSyncFolderPath));
         _activityService = activityService;
+        _getAccountTag = getAccountTag;
     }
 
     public async Task LoadAsync()
@@ -160,7 +165,8 @@ public partial class NotesViewModel : ViewModelBase
             ShowUnsavedChangesDialog = false;
             StatusMessage = $"{NotesFileName} saved.";
 
-            _activityService?.LogActivity($"You modified {NotesFileName}", "File");
+            var tag = _getAccountTag?.Invoke() ?? (null, null);
+            _activityService?.LogActivity($"You modified {NotesFileName}", "File", accountId: tag.Id, accountLabel: tag.Label);
         }
         catch (Exception ex)
         {

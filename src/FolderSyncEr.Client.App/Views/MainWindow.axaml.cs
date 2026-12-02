@@ -35,9 +35,11 @@ public partial class MainWindow : Window
 
     private async void OnPickFolderClicked(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is MainWindowViewModel vm && StorageProvider.CanPickFolder)
+        if (DataContext is MainWindowViewModel vm &&
+            vm.SelectedAccount != null &&
+            StorageProvider.CanPickFolder)
         {
-            await vm.Folder.SelectFolderFromProviderAsync(StorageProvider);
+            await vm.SelectedAccount.Folder.SelectFolderFromProviderAsync(StorageProvider);
         }
     }
 }

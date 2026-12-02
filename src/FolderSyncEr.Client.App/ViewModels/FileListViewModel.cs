@@ -16,7 +16,7 @@ namespace FolderSyncEr.Client.App.ViewModels;
 
 public partial class FileListViewModel : ViewModelBase
 {
-    private readonly IFileSyncApi _api;
+    private readonly Func<IFileSyncApi?> _getApi;
     private readonly Func<string?> _getSyncFolder;
     private readonly List<FileItemViewModel> _allFiles = new();
 
@@ -49,8 +49,13 @@ public partial class FileListViewModel : ViewModelBase
     };
 
     public FileListViewModel(IFileSyncApi api, Func<string?> getSyncFolder)
+        : this(() => api ?? throw new ArgumentNullException(nameof(api)), getSyncFolder)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public FileListViewModel(Func<IFileSyncApi?> getApi, Func<string?> getSyncFolder)
+    {
+        _getApi = getApi ?? throw new ArgumentNullException(nameof(getApi));
         _getSyncFolder = getSyncFolder ?? throw new ArgumentNullException(nameof(getSyncFolder));
     }
 
@@ -95,15 +100,19 @@ public partial class FileListViewModel : ViewModelBase
             // 2. Fetch remote files
             IReadOnlyList<FileDto> remoteFiles = Array.Empty<FileDto>();
             var remoteReachable = false;
-            try
+            var api = _getApi();
+            if (api != null)
             {
-                var resp = await _api.ListFilesAsync(includeDeleted: false, limit: 5000);
-                remoteFiles = resp.Items;
-                remoteReachable = true;
-            }
-            catch
-            {
-                // API offline or unreachable, local only
+                try
+                {
+                    var resp = await api.ListFilesAsync(includeDeleted: false, limit: 5000);
+                    remoteFiles = resp.Items;
+                    remoteReachable = true;
+                }
+                catch
+                {
+                    // API offline or unreachable, local only
+                }
             }
 
             var remoteDict = remoteFiles

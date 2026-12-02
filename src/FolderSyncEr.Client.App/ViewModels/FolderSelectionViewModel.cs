@@ -9,6 +9,8 @@ public partial class FolderSelectionViewModel : ViewModelBase
 {
     private const string SyncFolderKey = "SyncFolderPath";
     private readonly ISecretStore _store;
+    private readonly Func<string, string?>? _validateFolder;
+    private readonly Func<string, Task>? _onFolderSaved;
 
     [ObservableProperty]
     private string? _selectedFolderPath;
@@ -22,9 +24,30 @@ public partial class FolderSelectionViewModel : ViewModelBase
     [ObservableProperty]
     private string? _errorMessage;
 
-    public FolderSelectionViewModel(ISecretStore store)
+    public FolderSelectionViewModel(
+        ISecretStore store,
+        Func<string, string?>? validateFolder = null,
+        Func<string, Task>? onFolderSaved = null)
     {
         _store = store;
+        _validateFolder = validateFolder;
+        _onFolderSaved = onFolderSaved;
+    }
+
+    public void InitializeFromPath(string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+        {
+            SetFolderPath(path);
+        }
+        else
+        {
+            SelectedFolderPath = path;
+            IsFolderSelected = false;
+            FolderStatusText = string.IsNullOrWhiteSpace(path)
+                ? "No sync folder selected"
+                : "Configured folder does not exist on disk";
+        }
     }
 
     public async Task InitializeFolderAsync()
@@ -64,10 +87,21 @@ public partial class FolderSelectionViewModel : ViewModelBase
 
     public async Task SaveAndSetFolderPathAsync(string path)
     {
+        ErrorMessage = null;
         if (!Directory.Exists(path))
         {
             ErrorMessage = "Selected directory does not exist.";
             return;
+        }
+
+        if (_validateFolder != null)
+        {
+            var validationError = _validateFolder(path);
+            if (!string.IsNullOrWhiteSpace(validationError))
+            {
+                ErrorMessage = validationError;
+                return;
+            }
         }
 
         // Test write permission
@@ -84,7 +118,14 @@ public partial class FolderSelectionViewModel : ViewModelBase
         }
 
         SetFolderPath(path);
-        await _store.SetSecretAsync(SyncFolderKey, path);
+        if (_onFolderSaved != null)
+        {
+            await _onFolderSaved(path);
+        }
+        else
+        {
+            await _store.SetSecretAsync(SyncFolderKey, path);
+        }
     }
 
     private void SetFolderPath(string path)

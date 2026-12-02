@@ -87,5 +87,38 @@ public class DirectoryAndLogTests : IClassFixture<TestServerFixture>
         Assert.NotNull(info);
         Assert.True(info.TotalSpace > 0);
     }
+
+    [Fact]
+    public async Task ExportZip_IncludesEmptyDirectoriesAndFiles()
+    {
+        var (client, _) = await _fixture.CreateAuthenticatedClientAsync(deviceId: "dev-export");
+
+        // Create empty folders (including one with a space) and a regular file
+        var dir1Res = await client.PostAsJsonAsync(ApiRoutes.Directories, new CreateDirectoryRequest("test folder"));
+        Assert.Equal(HttpStatusCode.OK, dir1Res.StatusCode);
+
+        var dir2Res = await client.PostAsJsonAsync(ApiRoutes.Directories, new CreateDirectoryRequest("MyFolder4"));
+        Assert.Equal(HttpStatusCode.OK, dir2Res.StatusCode);
+
+        var nestedDirRes = await client.PostAsJsonAsync(ApiRoutes.Directories, new CreateDirectoryRequest("MyFolder4/nested"));
+        Assert.Equal(HttpStatusCode.OK, nestedDirRes.StatusCode);
+
+        using var uploadReq = new HttpRequestMessage(HttpMethod.Put, $"{ApiRoutes.Files}?path=readme.txt");
+        uploadReq.Content = new ByteArrayContent("Hello export"u8.ToArray());
+        var uploadRes = await client.SendAsync(uploadReq);
+        Assert.Equal(HttpStatusCode.Created, uploadRes.StatusCode);
+
+        var exportRes = await client.GetAsync("api/files/export");
+        Assert.Equal(HttpStatusCode.OK, exportRes.StatusCode);
+
+        await using var zipStream = await exportRes.Content.ReadAsStreamAsync();
+        using var archive = new System.IO.Compression.ZipArchive(zipStream, System.IO.Compression.ZipArchiveMode.Read);
+
+        var entryNames = archive.Entries.Select(e => e.FullName).ToList();
+        Assert.Contains("test folder/", entryNames);
+        Assert.Contains("MyFolder4/", entryNames);
+        Assert.Contains("MyFolder4/nested/", entryNames);
+        Assert.Contains("readme.txt", entryNames);
+    }
 }
 

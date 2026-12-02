@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media;
@@ -10,6 +13,7 @@ using FolderSyncEr.Client.Platform;
 using FolderSyncEr.Client.Sync.Conflicts;
 using FolderSyncEr.Client.Sync.Coordinator;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FolderSyncEr.Client.App.ViewModels;
 
@@ -23,17 +27,41 @@ public enum TrayIconState
 public partial class MainWindowViewModel : ViewModelBase, IDisposable
 {
     private readonly ISecretStore _secretStore;
-    private readonly IFileSyncApi _api;
+    private readonly IAccountApiFactory _accountApiFactory;
     private readonly ClientSettingsManager _settingsManager;
     private readonly ILoggerFactory? _loggerFactory;
+    private readonly BackoffRetryPolicy _fallbackBackoffPolicy = new();
+    private readonly string? _baseLogsDirectory;
+    private readonly bool _isLegacySingleAccountMode;
     private bool _isInitializing;
     private Timer? _statusTickerTimer;
     private bool _isReconnecting;
     private bool _isDisposed;
 
-    public ConnectionCheckViewModel Connection { get; }
-    public LoginViewModel Login { get; }
-    public FolderSelectionViewModel Folder { get; }
+    public ObservableCollection<AccountViewModel> Accounts { get; } = new();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedAccount))]
+    [NotifyPropertyChangedFor(nameof(Connection))]
+    [NotifyPropertyChangedFor(nameof(Login))]
+    [NotifyPropertyChangedFor(nameof(Folder))]
+    [NotifyPropertyChangedFor(nameof(Coordinator))]
+    [NotifyPropertyChangedFor(nameof(BackoffPolicy))]
+    [NotifyPropertyChangedFor(nameof(IsReadyForSync))]
+    [NotifyPropertyChangedFor(nameof(ConnectionStatusBrush))]
+    [NotifyPropertyChangedFor(nameof(ConnectionStatusToolTip))]
+    [NotifyPropertyChangedFor(nameof(CurrentTrayIconState))]
+    private AccountViewModel? _selectedAccount;
+
+    public bool HasSelectedAccount => SelectedAccount != null;
+
+    // Convenience accessors forwarding to the currently selected account
+    public ConnectionCheckViewModel Connection => SelectedAccount?.Connection!;
+    public LoginViewModel Login => SelectedAccount?.Login!;
+    public FolderSelectionViewModel Folder => SelectedAccount?.Folder!;
+    public SyncCoordinator? Coordinator => SelectedAccount?.Coordinator;
+    public BackoffRetryPolicy BackoffPolicy => SelectedAccount?.BackoffPolicy ?? _fallbackBackoffPolicy;
+
     public FileListViewModel FileList { get; }
     public DeletedFilesViewModel DeletedFiles { get; }
     public ActivitiesViewModel Activities { get; }
@@ -42,28 +70,44 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public NotesViewModel Notes { get; }
     public ConflictPromptViewModel ConflictPrompt { get; }
     public INetworkConnectivityService NetworkConnectivity { get; }
-    public BackoffRetryPolicy BackoffPolicy { get; }
     public IClientActivityService ActivityService { get; }
-
-    public SyncCoordinator? Coordinator { get; private set; }
-
-    private bool? _lastReportedConnected;
 
     [ObservableProperty]
     private int _selectedTabIndex;
 
-    // Tab order in MainWindow.axaml: Files | Deleted | Activities | Server Logs | Settings | Accounts | Notes
-    public const int FilesTabIndex = 0;
-    public const int DeletedFilesTabIndex = 1;
-    public const int ActivitiesTabIndex = 2;
+    // Tab order in MainWindow.axaml: Activities | Files | Deleted | Server Logs | Settings | Accounts | Notes
+    public const int ActivitiesTabIndex = 0;
+    public const int FilesTabIndex = 1;
+    public const int DeletedFilesTabIndex = 2;
     public const int LogsTabIndex = 3;
     public const int SettingsTabIndex = 4;
     public const int AccountTabIndex = 5;
     public const int NotesTabIndex = 6;
 
+    partial void OnSelectedAccountChanged(AccountViewModel? value)
+    {
+        if (Settings != null)
+        {
+            Settings.CurrentSyncFolder = value?.Folder.SelectedFolderPath ?? string.Empty;
+            Settings.ServerUrl = value?.Connection.ServerUrl ?? string.Empty;
+        }
+
+        if (!_isInitializing)
+        {
+            _ = PersistAccountsToSettingsAsync();
+            _ = RefreshSelectedAccountViewsAsync();
+        }
+
+        RefreshAggregateStatus();
+    }
+
     partial void OnSelectedTabIndexChanged(int value)
     {
-        if (value == DeletedFilesTabIndex && Login.IsLoggedIn)
+        if (value == FilesTabIndex && SelectedAccount?.Login.IsLoggedIn == true)
+        {
+            _ = FileList.RefreshAsync();
+        }
+        else if (value == DeletedFilesTabIndex && SelectedAccount?.Login.IsLoggedIn == true)
         {
             _ = DeletedFiles.RefreshAsync();
         }
@@ -71,13 +115,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             Activities.UpdateWhenTimes();
         }
-        else if (value == LogsTabIndex && Login.IsLoggedIn && Connection.IsConnected)
+        else if (value == LogsTabIndex && Accounts.Any(a => a.Login.IsLoggedIn && a.Connection.IsConnected))
         {
             _ = Logs.RefreshAsync();
         }
-        else if (value == AccountTabIndex && Login.IsLoggedIn)
+        else if (value == AccountTabIndex && SelectedAccount?.Login.IsLoggedIn == true)
         {
-            _ = Login.RefreshDevicesAsync();
+            _ = SelectedAccount.Login.RefreshDevicesAsync();
         }
         else if (value == NotesTabIndex)
         {
@@ -103,17 +147,23 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         get
         {
-            if (Connection == null || !Connection.IsConnected)
+            var enabled = Accounts.Where(a => a.IsEnabled).ToList();
+            if (enabled.Count == 0)
             {
                 return ServerNotFoundBrush;
             }
 
-            if (Login == null || !Login.IsLoggedIn)
+            if (enabled.All(a => a.Connection.IsConnected && a.Login.IsLoggedIn))
+            {
+                return SignedInBrush;
+            }
+
+            if (enabled.Any(a => a.Connection.IsConnected))
             {
                 return ServerFoundNotLoggedInBrush;
             }
 
-            return SignedInBrush;
+            return ServerNotFoundBrush;
         }
     }
 
@@ -121,36 +171,38 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         get
         {
-            if (Connection == null || !Connection.IsConnected)
+            var enabled = Accounts.Where(a => a.IsEnabled).ToList();
+            if (enabled.Count == 0)
             {
-                if (!NetworkConnectivity.IsNetworkAvailable)
+                return "No enabled accounts";
+            }
+
+            if (enabled.Count == 1)
+            {
+                var acct = enabled[0];
+                if (!acct.Connection.IsConnected)
                 {
-                    return "Server not found (Network offline)";
+                    if (!NetworkConnectivity.IsNetworkAvailable)
+                        return "Server not found (Network offline)";
+                    if (acct.IsServerUnreachable || IsServerUnreachable)
+                        return "Server not found (Server unreachable)";
+                    return "Server not found";
                 }
-                if (IsServerUnreachable)
-                {
-                    return "Server not found (Server unreachable)";
-                }
-                return "Server not found";
+                if (!acct.Login.IsLoggedIn)
+                    return "Server online — Not signed in";
+                if (!string.IsNullOrWhiteSpace(acct.Login.LoggedInUserText))
+                    return $"Connected and signed in as {acct.Login.LoggedInUserText}";
+                return "Connected and signed in";
             }
 
-            if (Login == null || !Login.IsLoggedIn)
-            {
-                return "Server online — Not signed in";
-            }
-
-            if (!string.IsNullOrWhiteSpace(Login.LoggedInUserText))
-            {
-                return $"Connected and signed in as {Login.LoggedInUserText}";
-            }
-
-            return "Connected and signed in";
+            var connectedAndSignedIn = enabled.Count(a => a.Connection.IsConnected && a.Login.IsLoggedIn);
+            return $"{connectedAndSignedIn}/{enabled.Count} enabled accounts connected and signed in";
         }
     }
 
     private static readonly IBrush ServerNotFoundBrush = Brush.Parse("#EF4444"); // Red: server not found
-    private static readonly IBrush ServerFoundNotLoggedInBrush = Brush.Parse("#F59E0B"); // Amber: server found, not signed in
-    private static readonly IBrush SignedInBrush = Brush.Parse("#10B981"); // Green: signed in
+    private static readonly IBrush ServerFoundNotLoggedInBrush = Brush.Parse("#F59E0B"); // Amber: partial / not signed in
+    private static readonly IBrush SignedInBrush = Brush.Parse("#10B981"); // Green: all signed in
 
     [ObservableProperty]
     private bool _showElevationWarning;
@@ -172,7 +224,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private bool _isPaused;
 
-    public string PauseResumeButtonText => IsPaused ? "▶ Resume" : "⏸ Pause";
+    public string PauseResumeButtonText => IsPaused ? "▶ Resume All" : "⏸ Pause All";
 
     partial void OnIsPausedChanged(bool value) => OnPropertyChanged(nameof(PauseResumeButtonText));
 
@@ -205,23 +257,128 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private IBrush _retryStatusBrush = RetryAmberBrush;
 
+    [ObservableProperty]
+    private bool _showRemoveAccountConfirmation;
+
+    public string RemoveAccountConfirmationText => SelectedAccount != null
+        ? $"Remove account '{SelectedAccount.DisplayName}'? Syncing will stop and its saved login token will be cleared. Local files on disk will not be deleted."
+        : string.Empty;
+
     private static readonly IBrush RetryAmberBrush = Brush.Parse("#F59E0B"); // Amber
     private static readonly IBrush RetryRedBrush = Brush.Parse("#EF4444");   // Red
 
-    public bool IsReadyForSync => Connection.IsConnected && Login.IsLoggedIn && Folder.IsFolderSelected;
+    public bool IsReadyForSync => Accounts.Any(a => a.IsReadyForSync);
 
     public TrayIconState CurrentTrayIconState
     {
         get
         {
-            if (!Connection.IsConnected)
+            var enabled = Accounts.Where(a => a.IsEnabled).ToList();
+            if (enabled.Count == 0 || enabled.All(a => !a.Connection.IsConnected))
+            {
                 return TrayIconState.Disconnected;
-            if (Login.IsLoggedIn && Folder.IsFolderSelected && !IsSynchronizing && FileList.AreAllFilesInSync)
+            }
+
+            if (enabled.Any(a => !a.Connection.IsConnected))
+            {
+                return TrayIconState.Disconnected;
+            }
+
+            if (IsSynchronizing || enabled.Any(a => a.IsSynchronizing))
+            {
+                return TrayIconState.Active;
+            }
+
+            if (enabled.Count == 1 && SelectedAccount == enabled[0])
+            {
+                if (enabled[0].Login.IsLoggedIn && enabled[0].Folder.IsFolderSelected && FileList.AreAllFilesInSync)
+                {
+                    return TrayIconState.Synced;
+                }
+                return TrayIconState.Active;
+            }
+
+            if (enabled.All(a => a.Login.IsLoggedIn && a.Folder.IsFolderSelected && a.LastSuccessfulSyncUtc != null && !a.IsServerUnreachable))
+            {
                 return TrayIconState.Synced;
+            }
+
             return TrayIconState.Active;
         }
     }
 
+    /// <summary>
+    /// Primary multi-account constructor used by DI in Program.cs.
+    /// </summary>
+    public MainWindowViewModel(
+        ISecretStore secretStore,
+        IAccountApiFactory accountApiFactory,
+        ClientSettingsManager? settingsManager = null,
+        ILoggerFactory? loggerFactory = null,
+        INetworkConnectivityService? networkConnectivity = null,
+        IClientActivityService? activityService = null,
+        string? baseLogsDirectory = null)
+    {
+        _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
+        _accountApiFactory = accountApiFactory ?? throw new ArgumentNullException(nameof(accountApiFactory));
+        _settingsManager = settingsManager ?? new ClientSettingsManager();
+        _loggerFactory = loggerFactory;
+        _baseLogsDirectory = baseLogsDirectory;
+        _isLegacySingleAccountMode = false;
+
+        NetworkConnectivity = networkConnectivity ?? new NetworkConnectivityService();
+        ActivityService = activityService ?? new ClientActivityService();
+        Activities = new ActivitiesViewModel(ActivityService);
+        ConflictPrompt = new ConflictPromptViewModel();
+
+        FileList = new FileListViewModel(
+            () => SelectedAccount?.Api,
+            () => SelectedAccount?.Folder.SelectedFolderPath);
+
+        DeletedFiles = new DeletedFilesViewModel(
+            () => SelectedAccount?.Api,
+            () => SelectedAccount?.Folder.SelectedFolderPath,
+            () => SelectedAccount != null ? SelectedAccount.SyncNowAsync() : Task.CompletedTask,
+            ActivityService,
+            () => SelectedAccount != null ? (SelectedAccount.Id, SelectedAccount.DisplayName) : (null, null));
+
+        Logs = new LogsViewModel(
+            () => Accounts.Select(a => new ServerLogSource(
+                a.Id,
+                a.DisplayName,
+                a.Api,
+                a.Connection.IsConnected,
+                a.Login.IsLoggedIn)).ToList(),
+            () => SelectedTabIndex == LogsTabIndex && Accounts.Any(a => a.Connection.IsConnected && a.Login.IsLoggedIn));
+
+        Settings = new SettingsViewModel(
+            () => SelectedAccount?.Api,
+            _secretStore,
+            _settingsManager,
+            () => SelectedAccount?.Folder.SelectedFolderPath,
+            async newFolder =>
+            {
+                if (SelectedAccount != null)
+                {
+                    await SelectedAccount.Folder.SaveAndSetFolderPathAsync(newFolder);
+                }
+            },
+            newPolicy => ApplyGlobalSyncSettingsToAllAccounts());
+
+        Notes = new NotesViewModel(
+            () => SelectedAccount?.Folder.SelectedFolderPath,
+            ActivityService,
+            () => SelectedAccount != null ? (SelectedAccount.Id, SelectedAccount.DisplayName) : (null, null));
+
+        _secretStoreDescription = secretStore.Description;
+        _isSecretStoreInsecure = secretStore.IsInsecureFallback;
+
+        InitializeSharedWiring();
+    }
+
+    /// <summary>
+    /// Backward-compatible single-account constructor retained for existing unit tests.
+    /// </summary>
     public MainWindowViewModel(
         ISecretStore secretStore,
         IFileSyncApi api,
@@ -233,53 +390,56 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         INetworkConnectivityService? networkConnectivity = null,
         BackoffRetryPolicy? backoffPolicy = null,
         IClientActivityService? activityService = null)
+        : this(
+            secretStore,
+            new AccountApiFactory(secretStore, loggerFactory),
+            settingsManager,
+            loggerFactory,
+            networkConnectivity,
+            activityService)
     {
-        _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
-        _api = api ?? throw new ArgumentNullException(nameof(api));
-        _settingsManager = settingsManager ?? new ClientSettingsManager();
-        _loggerFactory = loggerFactory;
-        Connection = connection ?? throw new ArgumentNullException(nameof(connection));
-        Login = login ?? throw new ArgumentNullException(nameof(login));
-        Folder = folder ?? throw new ArgumentNullException(nameof(folder));
-        NetworkConnectivity = networkConnectivity ?? new NetworkConnectivityService();
-        BackoffPolicy = backoffPolicy ?? new BackoffRetryPolicy();
-        ActivityService = activityService ?? new ClientActivityService();
-        Activities = new ActivitiesViewModel(ActivityService);
+        ArgumentNullException.ThrowIfNull(api);
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(login);
+        ArgumentNullException.ThrowIfNull(folder);
 
-        ConflictPrompt = new ConflictPromptViewModel();
+        _isLegacySingleAccountMode = true;
+        var tokenManager = new AuthTokenManager(secretStore, (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<AuthTokenManager>(), AccountConfig.DefaultLegacyAccountId);
+        var bundle = new AccountApiBundle(tokenManager, api, ownedHttpClient: null);
+        var config = new AccountConfig
+        {
+            Id = AccountConfig.DefaultLegacyAccountId,
+            ServerUrl = api.ServerUrl,
+            SyncFolderPath = folder.SelectedFolderPath
+        };
 
-        FileList = new FileListViewModel(_api, () => Folder.SelectedFolderPath);
+        var account = new AccountViewModel(
+            config: config,
+            secretStore: secretStore,
+            apiFactory: _accountApiFactory,
+            sharedActivityService: ActivityService,
+            sharedConflictPrompt: ConflictPrompt,
+            networkConnectivity: NetworkConnectivity,
+            getGlobalSyncSettings: GetGlobalSyncSettingsSnapshot,
+            validateFolderOverlap: ValidateFolderOverlap,
+            onConfigChanged: PersistAccountsToSettingsAsync,
+            onStateChanged: OnAccountStateChanged,
+            onSyncCompleted: OnAccountSyncCompleted,
+            baseLogsDirectory: _baseLogsDirectory,
+            prebuiltApiBundle: bundle,
+            backoffPolicy: backoffPolicy,
+            loggerFactoryOverride: loggerFactory ?? NullLoggerFactory.Instance,
+            prebuiltConnection: connection,
+            prebuiltLogin: login,
+            prebuiltFolder: folder);
 
-        DeletedFiles = new DeletedFilesViewModel(
-            _api,
-            () => Folder.SelectedFolderPath,
-            () => SyncNowAsync(),
-            ActivityService);
+        Accounts.Add(account);
+        SelectedAccount = account;
+        SyncAccountFilterDropdowns();
+    }
 
-        Logs = new LogsViewModel(_api, () => Connection.IsConnected && Login.IsLoggedIn && SelectedTabIndex == LogsTabIndex);
-
-        Settings = new SettingsViewModel(
-            _api,
-            _secretStore,
-            _settingsManager,
-            () => Folder.SelectedFolderPath,
-            async newFolder =>
-            {
-                await Folder.SaveAndSetFolderPathAsync(newFolder);
-            },
-            newPolicy =>
-            {
-                if (Coordinator != null)
-                {
-                    Coordinator.Policy = newPolicy;
-                }
-            });
-
-        Notes = new NotesViewModel(() => Folder.SelectedFolderPath, ActivityService);
-
-        _secretStoreDescription = secretStore.Description;
-        _isSecretStoreInsecure = secretStore.IsInsecureFallback;
-
+    private void InitializeSharedWiring()
+    {
         // Check for elevated / sudo privileges
         if (PrivilegeDetector.IsRunningAsRoot() || PrivilegeDetector.IsInvokedViaSudo())
         {
@@ -289,196 +449,51 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 : "⚠️ Running as root. Regular user mode is recommended so synced files maintain standard user permissions.";
         }
 
-        // Auto-switch tabs or update sync readiness
         FileList.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(FileList.AreAllFilesInSync))
             {
+                if (SelectedAccount != null)
+                {
+                    SelectedAccount.AreAllFilesInSync = FileList.AreAllFilesInSync;
+                }
                 OnPropertyChanged(nameof(CurrentTrayIconState));
             }
         };
-        Connection.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(Connection.IsConnected))
-            {
-                OnPropertyChanged(nameof(ConnectionStatusBrush));
-                OnPropertyChanged(nameof(ConnectionStatusToolTip));
-                if (Connection.IsConnected)
-                {
-                    IsServerUnreachable = false;
-                    BackoffPolicy.Reset();
-                    ShowRetryIndicator = false;
-                    if (_lastReportedConnected == false)
-                    {
-                        ActivityService.LogActivity("Connection re-established", "Connection");
-                        ServerReachabilityChanged?.Invoke(this, true);
-                    }
-                }
-                else
-                {
-                    if (NetworkConnectivity.IsNetworkAvailable)
-                    {
-                        IsServerUnreachable = true;
-                    }
-                    if (!BackoffPolicy.IsInBackoff)
-                    {
-                        BackoffPolicy.RecordFailure();
-                    }
-                    if (_lastReportedConnected == true)
-                    {
-                        if (NetworkConnectivity.IsNetworkAvailable)
-                        {
-                            ActivityService.LogActivity("Server unreachable", "Connection");
-                            ServerReachabilityChanged?.Invoke(this, false);
-                        }
-                        else
-                        {
-                            ActivityService.LogActivity("Connection lost", "Connection");
-                        }
-                    }
-                }
-                _lastReportedConnected = Connection.IsConnected;
-                UpdateStatusAndCountdownDisplay();
-            }
-            else if (e.PropertyName == nameof(Connection.IsServerUnreachable))
-            {
-                IsServerUnreachable = Connection.IsServerUnreachable;
-                OnPropertyChanged(nameof(ConnectionStatusToolTip));
-            }
-            OnPropertyChanged(nameof(IsReadyForSync));
-            OnPropertyChanged(nameof(CurrentTrayIconState));
-            if (!_isInitializing && e.PropertyName == nameof(Connection.IsConnected) && Connection.IsConnected && Coordinator == null)
-            {
-                RebuildCoordinator();
-            }
-            if (e.PropertyName == nameof(Connection.ServerUrl))
-            {
-                if (!string.IsNullOrWhiteSpace(Connection.ServerUrl))
-                {
-                    _api.ServerUrl = Connection.ServerUrl;
-                }
-                if (Settings != null && Settings.ServerUrl != Connection.ServerUrl)
-                {
-                    Settings.ServerUrl = Connection.ServerUrl;
-                }
-            }
-        };
+
         Settings.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(Settings.ServerUrl))
+            if (e.PropertyName == nameof(Settings.ServerUrl) && SelectedAccount != null && _isLegacySingleAccountMode)
             {
                 if (!string.IsNullOrWhiteSpace(Settings.ServerUrl))
                 {
-                    _api.ServerUrl = Settings.ServerUrl;
+                    SelectedAccount.Api.ServerUrl = Settings.ServerUrl;
                 }
-                if (Connection != null && Connection.ServerUrl != Settings.ServerUrl)
+                if (SelectedAccount.Connection.ServerUrl != Settings.ServerUrl)
                 {
-                    Connection.ServerUrl = Settings.ServerUrl;
+                    SelectedAccount.Connection.ServerUrl = Settings.ServerUrl;
                 }
             }
-            if (e.PropertyName == nameof(Settings.UpdateCooldownSeconds) && Coordinator != null)
+            if (e.PropertyName is nameof(Settings.UpdateCooldownSeconds) or nameof(Settings.MaxWaitSeconds) or nameof(Settings.SelectedConflictPolicy))
             {
-                Coordinator.CooldownDuration = TimeSpan.FromSeconds(Settings.UpdateCooldownSeconds);
+                ApplyGlobalSyncSettingsToAllAccounts();
             }
-            if (e.PropertyName == nameof(Settings.MaxWaitSeconds) && Coordinator != null)
+            if (e.PropertyName == nameof(Settings.ShowFilesTab) && SelectedTabIndex == FilesTabIndex && !Settings.ShowFilesTab)
             {
-                Coordinator.MaxWaitDuration = TimeSpan.FromSeconds(Settings.MaxWaitSeconds);
+                SelectedTabIndex = ActivitiesTabIndex;
             }
-            if (e.PropertyName == nameof(Settings.ShowFilesTab))
+            else if (e.PropertyName == nameof(Settings.ShowDeletedTab) && SelectedTabIndex == DeletedFilesTabIndex && !Settings.ShowDeletedTab)
             {
-                if (SelectedTabIndex == FilesTabIndex && !Settings.ShowFilesTab)
-                {
-                    SelectedTabIndex = ActivitiesTabIndex;
-                }
+                SelectedTabIndex = ActivitiesTabIndex;
             }
-            else if (e.PropertyName == nameof(Settings.ShowDeletedTab))
+            else if (e.PropertyName == nameof(Settings.ShowServerLogsTab) && SelectedTabIndex == LogsTabIndex && !Settings.ShowServerLogsTab)
             {
-                if (SelectedTabIndex == DeletedFilesTabIndex && !Settings.ShowDeletedTab)
-                {
-                    SelectedTabIndex = ActivitiesTabIndex;
-                }
+                SelectedTabIndex = SettingsTabIndex;
             }
-            else if (e.PropertyName == nameof(Settings.ShowServerLogsTab))
+            else if (e.PropertyName == nameof(Settings.ShowNotesTab) && SelectedTabIndex == NotesTabIndex && !Settings.ShowNotesTab)
             {
-                if (SelectedTabIndex == LogsTabIndex && !Settings.ShowServerLogsTab)
-                {
-                    SelectedTabIndex = SettingsTabIndex;
-                }
+                SelectedTabIndex = ActivitiesTabIndex;
             }
-            else if (e.PropertyName == nameof(Settings.ShowNotesTab))
-            {
-                if (SelectedTabIndex == NotesTabIndex && !Settings.ShowNotesTab)
-                {
-                    SelectedTabIndex = ActivitiesTabIndex;
-                }
-            }
-        };
-        Login.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(Login.IsLoggedIn) || e.PropertyName == nameof(Login.LoggedInUserText))
-            {
-                OnPropertyChanged(nameof(ConnectionStatusBrush));
-                OnPropertyChanged(nameof(ConnectionStatusToolTip));
-            }
-            OnPropertyChanged(nameof(IsReadyForSync));
-            OnPropertyChanged(nameof(CurrentTrayIconState));
-            if (e.PropertyName == nameof(Login.IsLoggedIn))
-            {
-                if (Login.IsLoggedIn)
-                {
-                    var username = !string.IsNullOrWhiteSpace(Login.LoggedInUsername) ? Login.LoggedInUsername : Login.Username;
-                    if (string.IsNullOrWhiteSpace(username) && !string.IsNullOrWhiteSpace(Login.LoggedInUserText))
-                    {
-                        var idx = Login.LoggedInUserText.IndexOf(" (");
-                        username = idx > 0 ? Login.LoggedInUserText.Substring(0, idx) : Login.LoggedInUserText;
-                    }
-                    if (string.IsNullOrWhiteSpace(username))
-                    {
-                        username = "User";
-                    }
-                    ActivityService.LogActivity($"Logged in as {username}", "Auth");
-                    if (!_isInitializing)
-                    {
-                        if (!Connection.IsConnected)
-                        {
-                            _ = Connection.CheckConnectionAsync();
-                        }
-                        if (Folder.IsFolderSelected)
-                        {
-                            RebuildCoordinator();
-                        }
-                    }
-                }
-                else
-                {
-                    ActivityService.LogActivity("Logged out", "Auth");
-                    Coordinator?.Dispose();
-                    Coordinator = null;
-                    IsSynchronizing = false;
-                    FileList.Clear();
-                    DeletedFiles.Clear();
-                    Logs.ClearDisplay();
-                    SyncStatusSummary = "Sign in to sync.";
-                    SelectedTabIndex = AccountTabIndex;
-                }
-            }
-        };
-        Folder.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(Folder.SelectedFolderPath))
-            {
-                if (Settings != null)
-                {
-                    Settings.CurrentSyncFolder = Folder.SelectedFolderPath ?? string.Empty;
-                }
-                _ = Notes.RefreshFromDiskAsync();
-                if (!_isInitializing && Folder.IsFolderSelected && Login.IsLoggedIn)
-                {
-                    RebuildCoordinator();
-                }
-            }
-            OnPropertyChanged(nameof(IsReadyForSync));
-            OnPropertyChanged(nameof(CurrentTrayIconState));
         };
 
         NetworkConnectivity.ConnectivityChanged += (_, isAvailable) =>
@@ -486,7 +501,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             if (isAvailable)
             {
                 ActivityService.LogActivity("Network restored", "Network");
-                BackoffPolicy.Reset();
+                foreach (var acct in Accounts)
+                {
+                    acct.BackoffPolicy.Reset();
+                }
                 _ = TriggerReconnectAsync();
             }
             else
@@ -508,6 +526,214 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         UpdateStatusAndCountdownDisplay();
         _statusTickerTimer = new Timer(_ => UpdateStatusAndCountdownDisplay(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private GlobalSyncSettingsSnapshot GetGlobalSyncSettingsSnapshot() => new(
+        Settings.SelectedConflictPolicy,
+        Settings.SyncIntervalSeconds,
+        Settings.UpdateCooldownSeconds,
+        Settings.MaxWaitSeconds);
+
+    private void ApplyGlobalSyncSettingsToAllAccounts()
+    {
+        var snapshot = GetGlobalSyncSettingsSnapshot();
+        foreach (var account in Accounts)
+        {
+            account.ApplyGlobalSyncSettings(snapshot);
+        }
+    }
+
+    private string? ValidateFolderOverlap(AccountViewModel targetAccount, string candidatePath)
+    {
+        foreach (var other in Accounts)
+        {
+            if (ReferenceEquals(other, targetAccount)) continue;
+            var otherPath = other.Folder.SelectedFolderPath;
+            if (AccountPathValidator.HasOverlap(candidatePath, otherPath))
+            {
+                return $"This folder overlaps with account '{other.DisplayName}' ({otherPath}). Choose a separate directory.";
+            }
+        }
+        return null;
+    }
+
+    private AccountViewModel CreateAccountViewModel(AccountConfig config)
+    {
+        return new AccountViewModel(
+            config: config,
+            secretStore: _secretStore,
+            apiFactory: _accountApiFactory,
+            sharedActivityService: ActivityService,
+            sharedConflictPrompt: ConflictPrompt,
+            networkConnectivity: NetworkConnectivity,
+            getGlobalSyncSettings: GetGlobalSyncSettingsSnapshot,
+            validateFolderOverlap: ValidateFolderOverlap,
+            onConfigChanged: PersistAccountsToSettingsAsync,
+            onStateChanged: OnAccountStateChanged,
+            onSyncCompleted: OnAccountSyncCompleted,
+            baseLogsDirectory: _baseLogsDirectory);
+    }
+
+    private void OnAccountStateChanged(AccountViewModel account)
+    {
+        RunOnUi(() =>
+        {
+            if (_isDisposed) return;
+
+            SyncAccountFilterDropdowns();
+            RefreshAggregateStatus();
+
+            if (ReferenceEquals(account, SelectedAccount))
+            {
+                if (!account.Login.IsLoggedIn)
+                {
+                    FileList.Clear();
+                    DeletedFiles.Clear();
+                    if (!Accounts.Any(a => a.Login.IsLoggedIn) ||
+                        string.Equals(Logs.SelectedAccountFilter?.AccountId, account.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Logs.ClearDisplay();
+                    }
+                    if (!_isInitializing && Accounts.Count == 1)
+                    {
+                        SelectedTabIndex = AccountTabIndex;
+                    }
+                }
+                else
+                {
+                    if (Settings != null)
+                    {
+                        Settings.CurrentSyncFolder = account.Folder.SelectedFolderPath ?? string.Empty;
+                        Settings.ServerUrl = account.Connection.ServerUrl;
+                    }
+                }
+            }
+        });
+    }
+
+    private void OnAccountSyncCompleted(AccountViewModel account)
+    {
+        RunOnUi(() =>
+        {
+            if (_isDisposed) return;
+
+            if (account.LastSuccessfulSyncUtc.HasValue &&
+                (!LastSuccessfulSyncUtc.HasValue || account.LastSuccessfulSyncUtc > LastSuccessfulSyncUtc))
+            {
+                LastSuccessfulSyncUtc = account.LastSuccessfulSyncUtc;
+            }
+
+            if (ReferenceEquals(account, SelectedAccount) && account.Login.IsLoggedIn)
+            {
+                _ = FileList.RefreshAsync();
+                if (SelectedTabIndex == DeletedFilesTabIndex)
+                {
+                    _ = DeletedFiles.RefreshAsync();
+                }
+                _ = Notes.RefreshFromDiskAsync();
+            }
+
+            RefreshAggregateStatus();
+        });
+    }
+
+    private void RefreshAggregateStatus()
+    {
+        var enabled = Accounts.Where(a => a.IsEnabled).ToList();
+        var anySyncing = enabled.Any(a => a.IsSynchronizing);
+        IsSynchronizing = anySyncing;
+        IsPaused = enabled.Count > 0 && enabled.All(a => a.IsPaused);
+
+        var anyUnreachable = enabled.Any(a => a.IsServerUnreachable);
+        if (IsServerUnreachable != anyUnreachable)
+        {
+            IsServerUnreachable = anyUnreachable;
+            ServerReachabilityChanged?.Invoke(this, !anyUnreachable);
+        }
+
+        if (anySyncing)
+        {
+            var active = enabled.First(a => a.IsSynchronizing);
+            ProgressPercentage = active.ProgressPercentage;
+            ProgressItem = enabled.Count > 1
+                ? $"[{active.DisplayName}] {active.ProgressItem}"
+                : active.ProgressItem;
+            SyncStatusSummary = enabled.Count > 1
+                ? $"Syncing {enabled.Count(a => a.IsSynchronizing)}/{enabled.Count} accounts..."
+                : active.SyncStatusSummary;
+        }
+        else if (enabled.Count == 0)
+        {
+            SyncStatusSummary = "No active accounts";
+        }
+        else if (enabled.Count == 1)
+        {
+            SyncStatusSummary = enabled[0].SyncStatusSummary;
+        }
+        else
+        {
+            var ready = enabled.Count(a => a.IsReadyForSync && !a.IsPaused);
+            var paused = enabled.Count(a => a.IsPaused);
+            SyncStatusSummary = paused == enabled.Count
+                ? $"All {enabled.Count} accounts paused"
+                : $"{ready}/{enabled.Count} accounts active";
+        }
+
+        var latestSync = Accounts
+            .Where(a => a.LastSuccessfulSyncUtc.HasValue)
+            .Select(a => a.LastSuccessfulSyncUtc!.Value)
+            .OrderByDescending(d => d)
+            .FirstOrDefault();
+        if (latestSync != default)
+        {
+            LastSuccessfulSyncUtc = latestSync;
+        }
+
+        OnPropertyChanged(nameof(ConnectionStatusBrush));
+        OnPropertyChanged(nameof(ConnectionStatusToolTip));
+        OnPropertyChanged(nameof(IsReadyForSync));
+        OnPropertyChanged(nameof(CurrentTrayIconState));
+        UpdateStatusAndCountdownDisplay();
+    }
+
+    private void SyncAccountFilterDropdowns()
+    {
+        var items = Accounts.Select(a => (a.Id, a.DisplayName)).ToList();
+        Activities.SyncAccountFilters(items);
+        Logs.SyncAccountFilters(items);
+    }
+
+    private async Task RefreshSelectedAccountViewsAsync()
+    {
+        var acct = SelectedAccount;
+        if (acct == null)
+        {
+            FileList.Clear();
+            DeletedFiles.Clear();
+            await Notes.LoadAsync();
+            return;
+        }
+
+        if (acct.Login.IsLoggedIn && acct.Folder.IsFolderSelected)
+        {
+            await FileList.RefreshAsync();
+            if (SelectedTabIndex == DeletedFilesTabIndex)
+            {
+                await DeletedFiles.RefreshAsync();
+            }
+        }
+        else
+        {
+            FileList.Clear();
+            DeletedFiles.Clear();
+        }
+
+        if (SelectedTabIndex == AccountTabIndex && acct.Login.IsLoggedIn)
+        {
+            await acct.Login.RefreshDevicesAsync();
+        }
+
+        await Notes.LoadAsync();
     }
 
     public bool IsStartupInitialized { get; private set; }
@@ -537,30 +763,56 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 {
                     Settings.SelectedConflictPolicy = pol;
                 }
-                if (!string.IsNullOrWhiteSpace(appSettings.ServerUrl))
+
+                if (_isLegacySingleAccountMode && SelectedAccount != null)
                 {
-                    _api.ServerUrl = appSettings.ServerUrl;
-                    Connection.ServerUrl = appSettings.ServerUrl;
-                    Settings.ServerUrl = appSettings.ServerUrl;
+                    if (!string.IsNullOrWhiteSpace(appSettings.ServerUrl))
+                    {
+                        SelectedAccount.Api.ServerUrl = appSettings.ServerUrl;
+                        SelectedAccount.Connection.ServerUrl = appSettings.ServerUrl;
+                        Settings.ServerUrl = appSettings.ServerUrl;
+                    }
+                    await SelectedAccount.Connection.InitializeAsync();
+                    await SelectedAccount.Connection.CheckConnectionAsync();
+                    await SelectedAccount.Login.InitializeSessionAsync(fetchDevicesFromServer: SelectedAccount.Connection.IsConnected);
+                    await SelectedAccount.Folder.InitializeFolderAsync();
+                    if (string.IsNullOrWhiteSpace(SelectedAccount.Folder.SelectedFolderPath) &&
+                        !string.IsNullOrWhiteSpace(appSettings.SyncFolderPath))
+                    {
+                        await SelectedAccount.Folder.SaveAndSetFolderPathAsync(appSettings.SyncFolderPath);
+                    }
+                }
+                else
+                {
+                    appSettings.EnsureAccountsMigrated();
+
+                    // Dispose any previously loaded accounts
+                    foreach (var existing in Accounts)
+                    {
+                        existing.Dispose();
+                    }
+                    Accounts.Clear();
+
+                    foreach (var cfg in appSettings.Accounts)
+                    {
+                        var acctVm = CreateAccountViewModel(cfg);
+                        Accounts.Add(acctVm);
+                    }
+
+                    SelectedAccount = Accounts.FirstOrDefault(a =>
+                        string.Equals(a.Id, appSettings.SelectedAccountId, StringComparison.OrdinalIgnoreCase))
+                        ?? Accounts.FirstOrDefault();
+
+                    SyncAccountFilterDropdowns();
+
+                    // Initialize all accounts concurrently
+                    await Task.WhenAll(Accounts.Select(a => a.InitializeAsync()));
                 }
             }
 
-            await Connection.InitializeAsync();
-            await Connection.CheckConnectionAsync();
-            await Login.InitializeSessionAsync(fetchDevicesFromServer: Connection.IsConnected);
-            if (!string.IsNullOrWhiteSpace(_api.ServerUrl))
-            {
-                Connection.ServerUrl = _api.ServerUrl;
-                Settings.ServerUrl = _api.ServerUrl;
-            }
-            await Folder.InitializeFolderAsync();
-            if (string.IsNullOrWhiteSpace(Folder.SelectedFolderPath) && !string.IsNullOrWhiteSpace(appSettings?.SyncFolderPath))
-            {
-                await Folder.SaveAndSetFolderPathAsync(appSettings.SyncFolderPath);
-            }
             await Notes.LoadAsync();
-
-            Settings.CurrentSyncFolder = Folder.SelectedFolderPath ?? string.Empty;
+            Settings.CurrentSyncFolder = SelectedAccount?.Folder.SelectedFolderPath ?? string.Empty;
+            Settings.ServerUrl = SelectedAccount?.Connection.ServerUrl ?? string.Empty;
             Settings.IsInitialized = true;
         }
         finally
@@ -568,174 +820,156 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _isInitializing = false;
         }
 
-        if (Login.IsLoggedIn && Folder.IsFolderSelected)
+        if (_isLegacySingleAccountMode && SelectedAccount != null &&
+            SelectedAccount.Login.IsLoggedIn && SelectedAccount.Folder.IsFolderSelected)
         {
-            RebuildCoordinator();
+            SelectedAccount.RebuildCoordinator();
+        }
+
+        RefreshAggregateStatus();
+
+        if (SelectedAccount != null && SelectedAccount.Login.IsLoggedIn && SelectedAccount.Folder.IsFolderSelected)
+        {
             await FileList.RefreshAsync();
-            SelectedTabIndex = Settings.ShowFilesTab ? FilesTabIndex : ActivitiesTabIndex;
+            SelectedTabIndex = ActivitiesTabIndex;
+        }
+        else if (Accounts.Any(a => a.Login.IsLoggedIn && a.Folder.IsFolderSelected))
+        {
+            SelectedAccount = Accounts.First(a => a.Login.IsLoggedIn && a.Folder.IsFolderSelected);
+            await FileList.RefreshAsync();
+            SelectedTabIndex = ActivitiesTabIndex;
         }
         else
         {
-            SelectedTabIndex = AccountTabIndex; // Account & Connection tab
+            SelectedTabIndex = AccountTabIndex;
         }
+    }
+
+    public async Task PersistAccountsToSettingsAsync()
+    {
+        if (_isInitializing || _isLegacySingleAccountMode)
+        {
+            return;
+        }
+
+        try
+        {
+            var settings = await _settingsManager.LoadSettingsAsync();
+            settings.Accounts = Accounts.Select(a => a.ToConfig()).ToList();
+            settings.SelectedAccountId = SelectedAccount?.Id;
+            if (SelectedAccount != null)
+            {
+                settings.ServerUrl = SelectedAccount.Connection.ServerUrl;
+                settings.SyncFolderPath = SelectedAccount.Folder.SelectedFolderPath;
+                settings.AllowUntrustedCertificates = SelectedAccount.AllowUntrustedCertificates;
+            }
+            await _settingsManager.SaveSettingsAsync(settings);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ACCOUNTS PERSIST ERROR] {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    public async Task AddAccountAsync()
+    {
+        var newConfig = new AccountConfig
+        {
+            Id = Guid.NewGuid().ToString("N")[..12],
+            Name = $"Account {Accounts.Count + 1}",
+            ServerUrl = "http://localhost:5000",
+            AllowUntrustedCertificates = false,
+            SyncFolderPath = null,
+            IsEnabled = true,
+            IsPaused = false
+        };
+
+        var vm = CreateAccountViewModel(newConfig);
+        Accounts.Add(vm);
+        SelectedAccount = vm;
+        ShowRemoveAccountConfirmation = false;
+        SyncAccountFilterDropdowns();
+        await PersistAccountsToSettingsAsync();
+        RefreshAggregateStatus();
+        SelectedTabIndex = AccountTabIndex;
+    }
+
+    [RelayCommand]
+    public void RequestRemoveSelectedAccount()
+    {
+        if (SelectedAccount == null) return;
+        OnPropertyChanged(nameof(RemoveAccountConfirmationText));
+        ShowRemoveAccountConfirmation = true;
+    }
+
+    [RelayCommand]
+    public void CancelRemoveAccount()
+    {
+        ShowRemoveAccountConfirmation = false;
+    }
+
+    [RelayCommand]
+    public async Task ConfirmRemoveSelectedAccountAsync()
+    {
+        ShowRemoveAccountConfirmation = false;
+        var target = SelectedAccount;
+        if (target == null) return;
+
+        var label = target.DisplayName;
+        var id = target.Id;
+
+        try
+        {
+            await target.TokenManager.ClearSessionAsync();
+        }
+        catch { }
+
+        target.Dispose();
+        Accounts.Remove(target);
+        SelectedAccount = Accounts.FirstOrDefault();
+
+        ActivityService.LogActivity($"Removed account {label}", "Auth", accountId: id, accountLabel: label);
+        SyncAccountFilterDropdowns();
+        await PersistAccountsToSettingsAsync();
+        RefreshAggregateStatus();
+        await RefreshSelectedAccountViewsAsync();
     }
 
     public void RebuildCoordinator()
     {
-        if (!Login.IsLoggedIn || !Folder.IsFolderSelected || string.IsNullOrWhiteSpace(Folder.SelectedFolderPath))
-            return;
-
-        try
-        {
-            Coordinator?.Dispose();
-
-            var deviceId = Login.DeviceId ?? Environment.MachineName;
-            Coordinator = new SyncCoordinator(
-                api: _api,
-                localFolderPath: Folder.SelectedFolderPath,
-                deviceId: deviceId,
-                policy: Settings.SelectedConflictPolicy,
-                promptHandler: ConflictPrompt,
-                loggerFactory: _loggerFactory,
-                backoffPolicy: BackoffPolicy,
-                activityService: ActivityService);
-
-            Coordinator.ProgressChanged += (s, e) =>
-            {
-                void UpdateProgress()
-                {
-                    ProgressPercentage = e.Percentage;
-                    ProgressItem = e.CurrentItem;
-                    SyncStatusSummary = $"Syncing: {e.ProcessedItems}/{e.TotalItems} items ({e.Percentage:0}%)";
-                }
-
-                if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
-                {
-                    UpdateProgress();
-                }
-                else
-                {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(UpdateProgress);
-                }
-            };
-
-            Coordinator.SyncCompleted += (s, e) =>
-            {
-                void HandleSyncCompleted()
-                {
-                    if (!Login.IsLoggedIn)
-                        return;
-
-                    IsSynchronizing = false;
-                    if (e.Result.Success)
-                    {
-                        LastSuccessfulSyncUtc = DateTime.UtcNow;
-                        Connection.IsConnected = true;
-                        IsServerUnreachable = false;
-                        BackoffPolicy.Reset();
-                        ShowRetryIndicator = false;
-                        SyncStatusSummary = $"In Sync ({e.Result.ItemsProcessed} items, {e.Result.Duration.TotalSeconds:0.#}s)";
-                    }
-                    else
-                    {
-                        if (e.Result.ErrorMessage != null &&
-                            e.Result.ErrorMessage.StartsWith("Server unreachable", StringComparison.OrdinalIgnoreCase))
-                        {
-                            Connection.IsConnected = false;
-                            IsServerUnreachable = true;
-                        }
-                        SyncStatusSummary = $"Sync error: {e.Result.ErrorMessage}";
-                    }
-                    UpdateStatusAndCountdownDisplay();
-
-                    OnPropertyChanged(nameof(CurrentTrayIconState));
-
-                    // Refresh file list safely on the UI thread
-                    _ = FileList.RefreshAsync();
-
-                    // Local deletions that were just pushed should show up in the Deleted Files tab
-                    if (SelectedTabIndex == DeletedFilesTabIndex)
-                    {
-                        _ = DeletedFiles.RefreshAsync();
-                    }
-
-                    // Auto-update notes from disk if synced from another device
-                    _ = Notes.RefreshFromDiskAsync();
-                }
-
-                if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
-                {
-                    HandleSyncCompleted();
-                }
-                else
-                {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(HandleSyncCompleted);
-                }
-            };
-
-            Coordinator.StartBackgroundSync(
-                periodicInterval: TimeSpan.FromSeconds(Settings.SyncIntervalSeconds),
-                cooldown: TimeSpan.FromSeconds(Settings.UpdateCooldownSeconds),
-                maxWait: TimeSpan.FromSeconds(Settings.MaxWaitSeconds));
-            SyncStatusSummary = "Background sync active.";
-            _ = Coordinator.RunSyncAsync();
-        }
-        catch (Exception ex)
-        {
-            SyncStatusSummary = $"Coordinator init error: {ex.Message}";
-        }
+        SelectedAccount?.RebuildCoordinator();
     }
 
     [RelayCommand]
     public async Task SyncNowAsync()
     {
-        BackoffPolicy.Reset();
+        var activeAccounts = Accounts
+            .Where(a => a.IsEnabled && !a.IsPaused)
+            .ToList();
 
-        if (Coordinator == null)
+        if (activeAccounts.Count == 0)
         {
-            RebuildCoordinator();
-        }
-
-        if (Coordinator == null)
-        {
-            SyncStatusSummary = "Complete setup before syncing.";
+            SyncStatusSummary = "No active accounts to sync.";
             return;
         }
 
-        if (!Connection.IsConnected)
-        {
-            await Connection.CheckConnectionAsync();
-        }
-
         IsSynchronizing = true;
-        SyncStatusSummary = "Starting sync run...";
+        SyncStatusSummary = activeAccounts.Count == 1
+            ? "Starting sync run..."
+            : $"Syncing {activeAccounts.Count} active accounts...";
         ProgressPercentage = 0;
         ProgressItem = string.Empty;
 
         try
         {
-            var result = await Coordinator.RunSyncAsync();
-            if (result.Success)
-            {
-                SyncStatusSummary = $"Sync completed ({result.ItemsProcessed} items).";
-                if (result.ItemsProcessed == 0)
-                {
-                    ActivityService.LogActivity("Sync successful", "Sync");
-                }
-            }
-            else
-            {
-                SyncStatusSummary = $"Sync ended: {result.ErrorMessage}";
-            }
-        }
-        catch (Exception ex)
-        {
-            SyncStatusSummary = $"Sync error: {ex.Message}";
+            await Task.WhenAll(activeAccounts.Select(a => a.SyncNowAsync()));
         }
         finally
         {
             IsSynchronizing = false;
-            if (Login.IsLoggedIn)
+            RefreshAggregateStatus();
+            if (SelectedAccount?.Login.IsLoggedIn == true)
             {
                 await FileList.RefreshAsync();
             }
@@ -745,22 +979,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public async Task TogglePauseResumeAsync()
     {
-        if (Coordinator == null) return;
+        var enabled = Accounts.Where(a => a.IsEnabled).ToList();
+        if (enabled.Count == 0) return;
 
-        if (IsPaused)
-        {
-            await Coordinator.ResumeAsync();
-            IsPaused = false;
-            SyncStatusSummary = "Sync resumed.";
-            ActivityService.LogActivity("Sync resumed", "Sync");
-        }
-        else
-        {
-            await Coordinator.PauseAsync();
-            IsPaused = true;
-            SyncStatusSummary = "Sync paused.";
-            ActivityService.LogActivity("Sync paused", "Sync");
-        }
+        var targetPaused = !IsPaused;
+        await Task.WhenAll(enabled.Select(a => a.SetPausedAsync(targetPaused)));
+        RefreshAggregateStatus();
     }
 
     public void UpdateLastSyncDisplay() => UpdateStatusAndCountdownDisplay();
@@ -783,7 +1007,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 var dt = LastSuccessfulSyncUtc.Value;
                 var fullDateTimeStr = dt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
 
-                if (Connection?.IsConnected == true)
+                if (Accounts.Any(a => a.IsEnabled && a.Connection.IsConnected))
                 {
                     LastSyncText = dt.ToString("HH:mm:ss 'UTC'");
                     LastSyncToolTip = $"Last successful sync: {fullDateTimeStr}";
@@ -806,15 +1030,20 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            if (Connection == null || !Connection.IsConnected)
+            var disconnected = Accounts.Where(a => a.IsEnabled && !a.Connection.IsConnected).ToList();
+            if (disconnected.Count > 0)
             {
                 ShowRetryIndicator = true;
-                var remaining = BackoffPolicy.GetRemainingTime();
+                var nextAccount = disconnected
+                    .OrderBy(a => a.BackoffPolicy.GetRemainingTime() ?? TimeSpan.Zero)
+                    .First();
+                var remaining = nextAccount.BackoffPolicy.GetRemainingTime();
                 if (remaining != null && remaining.Value > TimeSpan.Zero)
                 {
-                    RetryStatusText = $"Next retry in {BackoffRetryPolicy.FormatCountdown(remaining.Value)}";
-                    var approx = BackoffRetryPolicy.FormatInterval(BackoffPolicy.CurrentDelay);
-                    RetryToolTip = $"Attempt #{BackoffPolicy.ConsecutiveFailures} • Backoff interval: ~{approx} (Server unreachable)";
+                    var prefix = disconnected.Count > 1 ? $"{disconnected.Count} offline • " : string.Empty;
+                    RetryStatusText = $"{prefix}Next retry in {BackoffRetryPolicy.FormatCountdown(remaining.Value)}";
+                    var approx = BackoffRetryPolicy.FormatInterval(nextAccount.BackoffPolicy.CurrentDelay);
+                    RetryToolTip = $"Attempt #{nextAccount.BackoffPolicy.ConsecutiveFailures} ({nextAccount.DisplayName}) • Backoff interval: ~{approx}";
                     RetryStatusBrush = RetryAmberBrush;
                 }
                 else
@@ -836,7 +1065,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             Activities.UpdateWhenTimes();
         }
 
-        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        if (Avalonia.Application.Current == null || Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
             DoUpdate();
         }
@@ -863,46 +1092,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             if (!NetworkConnectivity.IsNetworkAvailable)
                 return;
 
-            await Connection.CheckConnectionAsync();
-            if (Connection.IsConnected)
-            {
-                IsServerUnreachable = false;
-                BackoffPolicy.Reset();
-                RunOnUi(() => ShowRetryIndicator = false);
-                if (Login.IsLoggedIn && Folder.IsFolderSelected)
-                {
-                    if (Coordinator == null)
-                    {
-                        RebuildCoordinator();
-                    }
-                    else
-                    {
-                        _ = Coordinator.RunSyncAsync();
-                    }
-                }
-            }
-            else
-            {
-                if (NetworkConnectivity.IsNetworkAvailable)
-                {
-                    IsServerUnreachable = true;
-                }
-                BackoffPolicy.RecordFailure();
-            }
+            var enabled = Accounts.Where(a => a.IsEnabled).ToList();
+            await Task.WhenAll(enabled.Select(a => a.TriggerReconnectAsync()));
         }
         catch (Exception ex)
         {
             _loggerFactory?.CreateLogger<MainWindowViewModel>()?.LogWarning(ex, "Failed during reconnect attempt.");
-            if (NetworkConnectivity.IsNetworkAvailable)
-            {
-                IsServerUnreachable = true;
-            }
-            BackoffPolicy.RecordFailure();
         }
         finally
         {
             _isReconnecting = false;
-            UpdateStatusAndCountdownDisplay();
+            RefreshAggregateStatus();
         }
     }
 
@@ -947,7 +1147,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         catch { }
         _statusTickerTimer = null;
         try { NetworkConnectivity.Dispose(); } catch { }
-        try { Coordinator?.Dispose(); } catch { }
+        foreach (var acct in Accounts)
+        {
+            try { acct.Dispose(); } catch { }
+        }
         try { Logs.Dispose(); } catch { }
         try { ActivityService.Dispose(); } catch { }
     }
