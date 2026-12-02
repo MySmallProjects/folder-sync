@@ -237,6 +237,7 @@ public sealed class SyncCoordinator : IDisposable
         try
         {
             ClientSyncResult? lastResult = null;
+            var dbRecoveryAttempted = false;
             do
             {
                 if (_isDisposed || ct.IsCancellationRequested)
@@ -244,234 +245,275 @@ public sealed class SyncCoordinator : IDisposable
 
                 _pendingSyncRequested = false;
 
-                // 0. Ensure database initialized
-                if (!_dbInitialized)
-                {
-                    await _guardedDb!.InitializeAsync(ct);
-                    _dbInitialized = true;
-                }
-
-                // 1. Preflight check: verify API connection and DB reachability
-                var status = await _api.CheckConnectionAsync(ct);
-                if (!status.IsConnected)
-                {
-                    IsServerUnreachable = true;
-                    var msg = $"Server unreachable: {status.ErrorMessage ?? status.Status}";
-                    _logger.LogWarning("Preflight failed: {Error}", msg);
-                    LastError = msg;
-                    var delay = BackoffPolicy.RecordFailure();
-                    _logger.LogInformation("Applying truncated exponential backoff: next attempt in {DelaySeconds}s (attempt #{Attempt})",
-                        delay.TotalSeconds, BackoffPolicy.ConsecutiveFailures);
-                    try
-                    {
-                        _periodicTimer?.Change(delay, delay);
-                    }
-                    catch (ObjectDisposedException) { }
-
-                    var unreachableResult = new ClientSyncResult(false, 0, 0, 1, sw.Elapsed, msg);
-                    _activityService?.LogActivity("Sync failed: Server unreachable", "Sync");
-                    SyncCompleted?.Invoke(this, new CoordinatorSyncCompletedEventArgs { Result = unreachableResult });
-                    return unreachableResult;
-                }
-
-                IsServerUnreachable = false;
-
-                if (BackoffPolicy.IsInBackoff)
-                {
-                    BackoffPolicy.Reset();
-                    try
-                    {
-                        _periodicTimer?.Change(_periodicInterval, _periodicInterval);
-                    }
-                    catch (ObjectDisposedException) { }
-                }
-
-                // 2. Fetch fresh remote snapshot (Mitigating Risk R2)
-                var remoteFiles = await _api.ListFilesAsync(includeDeleted: false, limit: 10000, ct: ct);
-                _currentSnapshot!.Load(remoteFiles.Items, remoteFiles.SnapshotSeq, remoteFiles.ServerTimeUtc);
-
-                // 3. Pre-sync seeding pass (Mitigating Risk R8: both-new untracked files)
-                await ExecuteSeedingPassAsync(ct);
-
-                // 4. Run SharpSync engine
-                var options = new SyncOptions
-                {
-                    ChecksumOnly = false,
-                    ConflictResolution = ConflictResolution.Ask, // Passes control to IConflictResolver
-                    DeleteExtraneous = false,
-                    UpdateExisting = true,
-                    PreserveTimestamps = true,
-                    PreservePermissions = false,
-                    Verbose = true
-                };
-
-                // Temporarily pause watcher so sync engine downloads don't trigger self-loop sync events
-                if (_watcher != null)
-                {
-                    _watcher.EnableRaisingEvents = false;
-                }
-
-                var uploaded = new System.Collections.Concurrent.ConcurrentBag<string>();
-                var downloaded = new System.Collections.Concurrent.ConcurrentBag<string>();
-                var conflicted = new System.Collections.Concurrent.ConcurrentBag<string>();
-                var evaluated = new System.Collections.Concurrent.ConcurrentBag<string>();
-
-                void OnUpload(object? s, string p) => uploaded.Add(p.Replace('\\', '/'));
-                void OnDownload(object? s, string p) => downloaded.Add(p.Replace('\\', '/'));
-                void OnConflict(object? s, FileConflictEventArgs e) => conflicted.Add(e.Path.Replace('\\', '/'));
-                void OnProgress(object? s, CoordinatorProgressEventArgs e)
-                {
-                    if (!string.IsNullOrWhiteSpace(e.CurrentItem))
-                    {
-                        evaluated.Add(e.CurrentItem.Replace('\\', '/'));
-                    }
-                }
-
-                if (_remoteStorage != null) _remoteStorage.FileSynced += OnUpload;
-                if (_localStorage != null) _localStorage.FileSynced += OnDownload;
-                ConflictDetected += OnConflict;
-                ProgressChanged += OnProgress;
-
-                SyncResult syncResult;
                 try
                 {
-                    syncResult = await _engine!.SynchronizeAsync(options, ct);
-                }
-                finally
-                {
-                    if (_remoteStorage != null) _remoteStorage.FileSynced -= OnUpload;
-                    if (_localStorage != null) _localStorage.FileSynced -= OnDownload;
-                    ConflictDetected -= OnConflict;
-                    ProgressChanged -= OnProgress;
-
-                    if (_watcher != null && !_isDisposed)
+                    // 0. Ensure database initialized (and recover if DB file was deleted/unlinked while open)
+                    var dbPath = GetSyncDatabasePath();
+                    if (_dbInitialized && !File.Exists(dbPath))
                     {
-                        _watcher.EnableRaisingEvents = true;
+                        dbRecoveryAttempted = true;
+                        var (recovered, recoveryError) = await TryRecoverLocalDatabaseAsync(
+                            $"Local sync database '{dbPath}' was missing or deleted while open.", ct);
+                        if (!recovered)
+                        {
+                            throw new IOException($"Local sync database recovery failed: {recoveryError}");
+                        }
                     }
-                }
 
-                LastSyncTimeUtc = DateTime.UtcNow;
-                LastError = null;
+                    if (!_dbInitialized)
+                    {
+                        await _guardedDb!.InitializeAsync(ct);
+                        _dbInitialized = true;
+                    }
 
-                bool IsFile(string rel)
-                {
-                    if (string.IsNullOrWhiteSpace(rel)) return false;
-                    var norm = RemoteSnapshot.NormalizePath(rel);
-                    var fullLocal = Path.Combine(_localFolderPath, norm.Replace('/', Path.DirectorySeparatorChar));
-                    if (Directory.Exists(fullLocal))
-                        return false;
+                    // 1. Preflight check: verify API connection and DB reachability
+                    var status = await _api.CheckConnectionAsync(ct);
+                    if (!status.IsConnected)
+                    {
+                        IsServerUnreachable = true;
+                        var msg = $"Server unreachable: {status.ErrorMessage ?? status.Status}";
+                        _logger.LogWarning("Preflight failed: {Error}", msg);
+                        LastError = msg;
+                        var delay = BackoffPolicy.RecordFailure();
+                        _logger.LogInformation("Applying truncated exponential backoff: next attempt in {DelaySeconds}s (attempt #{Attempt})",
+                            delay.TotalSeconds, BackoffPolicy.ConsecutiveFailures);
+                        try
+                        {
+                            _periodicTimer?.Change(delay, delay);
+                        }
+                        catch (ObjectDisposedException) { }
+
+                        var unreachableResult = new ClientSyncResult(false, 0, 0, 1, sw.Elapsed, msg);
+                        _activityService?.LogActivity("Sync failed: Server unreachable", "Sync");
+                        SyncCompleted?.Invoke(this, new CoordinatorSyncCompletedEventArgs { Result = unreachableResult });
+                        return unreachableResult;
+                    }
+
+                    IsServerUnreachable = false;
+
+                    if (BackoffPolicy.IsInBackoff)
+                    {
+                        BackoffPolicy.Reset();
+                        try
+                        {
+                            _periodicTimer?.Change(_periodicInterval, _periodicInterval);
+                        }
+                        catch (ObjectDisposedException) { }
+                    }
+
+                    // 2. Fetch fresh remote snapshot (Mitigating Risk R2)
+                    var remoteFiles = await _api.ListFilesAsync(includeDeleted: false, limit: 10000, ct: ct);
+                    _currentSnapshot!.Load(remoteFiles.Items, remoteFiles.SnapshotSeq, remoteFiles.ServerTimeUtc);
+
+                    // 3. Pre-sync seeding pass (Mitigating Risk R8: both-new untracked files)
+                    await ExecuteSeedingPassAsync(ct);
+
+                    // 4. Run SharpSync engine
+                    var options = new SyncOptions
+                    {
+                        ChecksumOnly = false,
+                        ConflictResolution = ConflictResolution.Ask, // Passes control to IConflictResolver
+                        DeleteExtraneous = false,
+                        UpdateExisting = true,
+                        PreserveTimestamps = true,
+                        PreservePermissions = false,
+                        Verbose = true
+                    };
+
+                    // Temporarily pause watcher so sync engine downloads don't trigger self-loop sync events
+                    if (_watcher != null)
+                    {
+                        _watcher.EnableRaisingEvents = false;
+                    }
+
+                    var uploaded = new System.Collections.Concurrent.ConcurrentBag<string>();
+                    var downloaded = new System.Collections.Concurrent.ConcurrentBag<string>();
+                    var conflicted = new System.Collections.Concurrent.ConcurrentBag<string>();
+                    var evaluated = new System.Collections.Concurrent.ConcurrentBag<string>();
+
+                    void OnUpload(object? s, string p) => uploaded.Add(p.Replace('\\', '/'));
+                    void OnDownload(object? s, string p) => downloaded.Add(p.Replace('\\', '/'));
+                    void OnConflict(object? s, FileConflictEventArgs e) => conflicted.Add(e.Path.Replace('\\', '/'));
+                    void OnProgress(object? s, CoordinatorProgressEventArgs e)
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.CurrentItem))
+                        {
+                            evaluated.Add(e.CurrentItem.Replace('\\', '/'));
+                        }
+                    }
+
+                    if (_remoteStorage != null) _remoteStorage.FileSynced += OnUpload;
+                    if (_localStorage != null) _localStorage.FileSynced += OnDownload;
+                    ConflictDetected += OnConflict;
+                    ProgressChanged += OnProgress;
+
+                    SyncResult syncResult;
+                    try
+                    {
+                        syncResult = await _engine!.SynchronizeAsync(options, ct);
+                    }
+                    finally
+                    {
+                        if (_remoteStorage != null) _remoteStorage.FileSynced -= OnUpload;
+                        if (_localStorage != null) _localStorage.FileSynced -= OnDownload;
+                        ConflictDetected -= OnConflict;
+                        ProgressChanged -= OnProgress;
+
+                        if (_watcher != null && !_isDisposed)
+                        {
+                            _watcher.EnableRaisingEvents = true;
+                        }
+                    }
+
+                    // If SharpSync returned a SQLite readonly error, attempt automatic recovery once and retry
+                    if (!syncResult.Success && !dbRecoveryAttempted && IsReadonlyDatabaseError(syncResult.Error))
+                    {
+                        dbRecoveryAttempted = true;
+                        var (recovered, _) = await TryRecoverLocalDatabaseAsync(syncResult.Error!.Message, ct);
+                        if (recovered)
+                        {
+                            _failureRegistry.Clear();
+                            _pendingSyncRequested = true;
+                            continue;
+                        }
+                    }
+
+                    LastSyncTimeUtc = DateTime.UtcNow;
+                    LastError = null;
+
+                    bool IsFile(string rel)
+                    {
+                        if (string.IsNullOrWhiteSpace(rel)) return false;
+                        var norm = RemoteSnapshot.NormalizePath(rel);
+                        var fullLocal = Path.Combine(_localFolderPath, norm.Replace('/', Path.DirectorySeparatorChar));
+                        if (Directory.Exists(fullLocal))
+                            return false;
+
+                        if (_currentSnapshot != null)
+                        {
+                            var item = _currentSnapshot.GetItem(norm);
+                            if (item != null && item.IsDirectory)
+                                return false;
+                        }
+
+                        return true;
+                    }
+
+                    var upList = uploaded.Where(IsFile).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
+                    var downList = downloaded.Where(IsFile).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
+                    var confList = conflicted.Where(IsFile).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
+
+                    var allFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        var di = new DirectoryInfo(_localFolderPath);
+                        if (di.Exists)
+                        {
+                            foreach (var fi in di.EnumerateFiles("*", SearchOption.AllDirectories))
+                            {
+                                var rel = Path.GetRelativePath(_localFolderPath, fi.FullName).Replace('\\', '/');
+                                if (!rel.StartsWith(".foldersyncer", StringComparison.OrdinalIgnoreCase) &&
+                                    !rel.StartsWith("~") && !rel.EndsWith(".tmp") && !rel.EndsWith(".swp") && !rel.EndsWith(".crswap"))
+                                {
+                                    allFiles.Add(rel);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
 
                     if (_currentSnapshot != null)
                     {
-                        var item = _currentSnapshot.GetItem(norm);
-                        if (item != null && item.IsDirectory)
-                            return false;
-                    }
-
-                    return true;
-                }
-
-                var upList = uploaded.Where(IsFile).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
-                var downList = downloaded.Where(IsFile).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
-                var confList = conflicted.Where(IsFile).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
-
-                var allFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                try
-                {
-                    var di = new DirectoryInfo(_localFolderPath);
-                    if (di.Exists)
-                    {
-                        foreach (var fi in di.EnumerateFiles("*", SearchOption.AllDirectories))
+                        foreach (var remote in _currentSnapshot.GetAllItems())
                         {
-                            var rel = Path.GetRelativePath(_localFolderPath, fi.FullName).Replace('\\', '/');
-                            if (!rel.StartsWith(".foldersyncer", StringComparison.OrdinalIgnoreCase) &&
-                                !rel.StartsWith("~") && !rel.EndsWith(".tmp") && !rel.EndsWith(".swp") && !rel.EndsWith(".crswap"))
+                            if (!remote.IsDeleted && !remote.IsDirectory)
                             {
-                                allFiles.Add(rel);
+                                var rel = RemoteSnapshot.NormalizePath(remote.Path);
+                                if (!rel.StartsWith(".foldersyncer", StringComparison.OrdinalIgnoreCase) &&
+                                    !rel.StartsWith("~") && !rel.EndsWith(".tmp") && !rel.EndsWith(".swp") && !rel.EndsWith(".crswap"))
+                                {
+                                    allFiles.Add(rel);
+                                }
                             }
                         }
                     }
-                }
-                catch { }
 
-                if (_currentSnapshot != null)
-                {
-                    foreach (var remote in _currentSnapshot.GetAllItems())
+                    foreach (var p in evaluated)
                     {
-                        if (!remote.IsDeleted && !remote.IsDirectory)
+                        if (IsFile(p))
                         {
-                            var rel = RemoteSnapshot.NormalizePath(remote.Path);
-                            if (!rel.StartsWith(".foldersyncer", StringComparison.OrdinalIgnoreCase) &&
-                                !rel.StartsWith("~") && !rel.EndsWith(".tmp") && !rel.EndsWith(".swp") && !rel.EndsWith(".crswap"))
+                            var norm = RemoteSnapshot.NormalizePath(p);
+                            if (!norm.StartsWith(".foldersyncer", StringComparison.OrdinalIgnoreCase) &&
+                                !norm.StartsWith("~") && !norm.EndsWith(".tmp") && !norm.EndsWith(".swp") && !norm.EndsWith(".crswap"))
                             {
-                                allFiles.Add(rel);
+                                allFiles.Add(norm);
                             }
                         }
                     }
-                }
 
-                foreach (var p in evaluated)
-                {
-                    if (IsFile(p))
+                    var verifiedList = allFiles
+                        .Where(IsFile)
+                        .Where(f => !upList.Contains(f, StringComparer.OrdinalIgnoreCase) &&
+                                    !downList.Contains(f, StringComparer.OrdinalIgnoreCase) &&
+                                    !confList.Contains(f, StringComparer.OrdinalIgnoreCase))
+                        .OrderBy(x => x)
+                        .ToList();
+
+                    var syncSuccess = syncResult.Success && _failureRegistry.GetAllFailures().Count == 0;
+                    var syncErrMsg = syncResult.Error?.Message ?? _failureRegistry.GetAllFailures().FirstOrDefault().Value?.Message;
+
+                    var details = new SyncRunDetails
                     {
-                        var norm = RemoteSnapshot.NormalizePath(p);
-                        if (!norm.StartsWith(".foldersyncer", StringComparison.OrdinalIgnoreCase) &&
-                            !norm.StartsWith("~") && !norm.EndsWith(".tmp") && !norm.EndsWith(".swp") && !norm.EndsWith(".crswap"))
+                        TimestampUtc = DateTime.UtcNow,
+                        DurationSeconds = sw.Elapsed.TotalSeconds,
+                        Success = syncSuccess,
+                        ErrorMessage = syncErrMsg,
+                        UploadedFiles = upList,
+                        DownloadedFiles = downList,
+                        ConflictedFiles = confList,
+                        VerifiedFiles = verifiedList
+                    };
+
+                    lastResult = new ClientSyncResult(
+                        Success: syncSuccess,
+                        ItemsProcessed: details.TotalItemsProcessed > 0 ? details.TotalItemsProcessed : (int)syncResult.TotalFilesProcessed,
+                        ConflictsResolved: (int)syncResult.FilesConflicted,
+                        ErrorsCount: _failureRegistry.GetAllFailures().Count + (syncResult.Error != null ? 1 : 0),
+                        Duration: sw.Elapsed,
+                        ErrorMessage: syncErrMsg,
+                        Details: details
+                    );
+
+                    if (lastResult.Success)
+                    {
+                        if (lastResult.ItemsProcessed > 0 || upList.Count > 0 || downList.Count > 0)
                         {
-                            allFiles.Add(norm);
+                            var total = details.TotalItemsProcessed > 0 ? details.TotalItemsProcessed : lastResult.ItemsProcessed;
+                            var itemText = total == 1 ? "1 item" : $"{total} items";
+                            _activityService?.LogActivity($"Sync successful ({itemText})", "Sync", syncDetails: details);
                         }
                     }
-                }
-
-                var verifiedList = allFiles
-                    .Where(IsFile)
-                    .Where(f => !upList.Contains(f, StringComparer.OrdinalIgnoreCase) &&
-                                !downList.Contains(f, StringComparer.OrdinalIgnoreCase) &&
-                                !confList.Contains(f, StringComparer.OrdinalIgnoreCase))
-                    .OrderBy(x => x)
-                    .ToList();
-
-                var syncSuccess = syncResult.Success && _failureRegistry.GetAllFailures().Count == 0;
-                var syncErrMsg = syncResult.Error?.Message ?? _failureRegistry.GetAllFailures().FirstOrDefault().Value?.Message;
-
-                var details = new SyncRunDetails
-                {
-                    TimestampUtc = DateTime.UtcNow,
-                    DurationSeconds = sw.Elapsed.TotalSeconds,
-                    Success = syncSuccess,
-                    ErrorMessage = syncErrMsg,
-                    UploadedFiles = upList,
-                    DownloadedFiles = downList,
-                    ConflictedFiles = confList,
-                    VerifiedFiles = verifiedList
-                };
-
-                lastResult = new ClientSyncResult(
-                    Success: syncSuccess,
-                    ItemsProcessed: details.TotalItemsProcessed > 0 ? details.TotalItemsProcessed : (int)syncResult.TotalFilesProcessed,
-                    ConflictsResolved: (int)syncResult.FilesConflicted,
-                    ErrorsCount: _failureRegistry.GetAllFailures().Count + (syncResult.Error != null ? 1 : 0),
-                    Duration: sw.Elapsed,
-                    ErrorMessage: syncErrMsg,
-                    Details: details
-                );
-
-                if (lastResult.Success)
-                {
-                    if (lastResult.ItemsProcessed > 0 || upList.Count > 0 || downList.Count > 0)
+                    else
                     {
-                        var total = details.TotalItemsProcessed > 0 ? details.TotalItemsProcessed : lastResult.ItemsProcessed;
-                        var itemText = total == 1 ? "1 item" : $"{total} items";
-                        _activityService?.LogActivity($"Sync successful ({itemText})", "Sync", syncDetails: details);
+                        var err = !string.IsNullOrWhiteSpace(lastResult.ErrorMessage) ? $": {lastResult.ErrorMessage}" : string.Empty;
+                        _activityService?.LogActivity($"Sync failed{err}", "Sync", syncDetails: details);
                     }
-                }
-                else
-                {
-                    var err = !string.IsNullOrWhiteSpace(lastResult.ErrorMessage) ? $": {lastResult.ErrorMessage}" : string.Empty;
-                    _activityService?.LogActivity($"Sync failed{err}", "Sync", syncDetails: details);
-                }
 
-                SyncCompleted?.Invoke(this, new CoordinatorSyncCompletedEventArgs { Result = lastResult });
+                    SyncCompleted?.Invoke(this, new CoordinatorSyncCompletedEventArgs { Result = lastResult });
+                }
+                catch (Exception ex) when (!dbRecoveryAttempted && !_isDisposed && !ct.IsCancellationRequested && IsReadonlyDatabaseError(ex))
+                {
+                    dbRecoveryAttempted = true;
+                    var (recovered, recoveryError) = await TryRecoverLocalDatabaseAsync(ex.Message, ct);
+                    if (recovered)
+                    {
+                        _failureRegistry.Clear();
+                        _pendingSyncRequested = true;
+                        continue;
+                    }
+
+                    throw new IOException($"{ex.Message} (auto-recovery failed: {recoveryError})", ex);
+                }
 
             } while (_pendingSyncRequested && !_isDisposed && !ct.IsCancellationRequested);
 
@@ -515,6 +557,142 @@ public sealed class SyncCoordinator : IDisposable
             catch (ObjectDisposedException)
             {
             }
+        }
+    }
+
+    private string GetSyncDatabasePath() => Path.Combine(_localFolderPath, ".foldersyncer", "sharpsync.db");
+
+    private static bool IsReadonlyDatabaseError(Exception? ex)
+    {
+        while (ex != null)
+        {
+            if (!string.IsNullOrWhiteSpace(ex.Message) &&
+                (ex.Message.Contains("readonly database", StringComparison.OrdinalIgnoreCase) ||
+                 ex.Message.Contains("SQLITE_READONLY", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            ex = ex.InnerException;
+        }
+        return false;
+    }
+
+    private async Task<(bool Recovered, string? Error)> TryRecoverLocalDatabaseAsync(string encounteredIssue, CancellationToken ct)
+    {
+        var metaDir = Path.Combine(_localFolderPath, ".foldersyncer");
+        var dbPath = GetSyncDatabasePath();
+        var actionsTaken = new List<string>();
+
+        _logger.LogWarning(
+            "Local sync database issue encountered for '{DbPath}': {Issue}. Attempting automatic recovery...",
+            dbPath,
+            encounteredIssue);
+
+        try
+        {
+            var policy = Policy;
+
+            // 1. Dispose stale SQLite handles and engine
+            try { _guardedDb?.Dispose(); } catch { }
+            try { _engine?.Dispose(); } catch { }
+            _guardedDb = null;
+            _engine = null;
+            _dbInitialized = false;
+            actionsTaken.Add("closed stale SQLite connection");
+
+            // 2. Ensure .foldersyncer metadata directory exists and is writable
+            if (!Directory.Exists(metaDir))
+            {
+                Directory.CreateDirectory(metaDir);
+                actionsTaken.Add("recreated missing '.foldersyncer' directory");
+            }
+            else if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    var mode = File.GetUnixFileMode(metaDir);
+                    var desired = mode | UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                    if (mode != desired)
+                    {
+                        File.SetUnixFileMode(metaDir, desired);
+                        actionsTaken.Add("restored user read/write/execute permissions on '.foldersyncer'");
+                    }
+                }
+                catch { }
+            }
+
+            // 3. Clear read-only attributes / permissions on sharpsync.db and sidecar files (-wal, -shm, -journal)
+            string[] dbFiles = [dbPath, dbPath + "-wal", dbPath + "-shm", dbPath + "-journal"];
+            var fixedReadOnlyFiles = false;
+            foreach (var file in dbFiles)
+            {
+                if (!File.Exists(file))
+                {
+                    continue;
+                }
+
+                var attrs = File.GetAttributes(file);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                    fixedReadOnlyFiles = true;
+                }
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    try
+                    {
+                        var mode = File.GetUnixFileMode(file);
+                        var desired = mode | UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                        if (mode != desired)
+                        {
+                            File.SetUnixFileMode(file, desired);
+                            fixedReadOnlyFiles = true;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (fixedReadOnlyFiles)
+            {
+                actionsTaken.Add("cleared read-only permissions on sync database files");
+            }
+
+            // 4. Reinitialize sync engine and SQLite database
+            InitializeEngine(policy);
+            await _guardedDb!.InitializeAsync(ct);
+            _dbInitialized = true;
+            actionsTaken.Add("reinitialized sync database and engine");
+
+            var fixSummary = string.Join(", ", actionsTaken);
+            _logger.LogInformation(
+                "Local sync database auto-recovery succeeded for '{DbPath}'. Issue: {Issue} | Fix applied: {Fix}",
+                dbPath,
+                encounteredIssue,
+                fixSummary);
+
+            _activityService?.LogActivity(
+                $"Auto-fixed local sync database (Issue: {encounteredIssue}; Fix: {fixSummary})",
+                "Sync");
+
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            var fixSummary = actionsTaken.Count > 0 ? string.Join(", ", actionsTaken) : "none";
+            _logger.LogError(
+                ex,
+                "Local sync database auto-recovery failed for '{DbPath}'. Issue: {Issue} | Attempted fix: {Fix}",
+                dbPath,
+                encounteredIssue,
+                fixSummary);
+
+            _activityService?.LogActivity(
+                $"Local sync database auto-fix failed (Issue: {encounteredIssue}; Attempted: {fixSummary}; Error: {ex.Message})",
+                "Sync");
+
+            return (false, ex.Message);
         }
     }
 

@@ -272,6 +272,76 @@ public class SyncCoordinatorTests : IDisposable
         Assert.DoesNotContain(_fakeApi.ServerFiles, f => !f.IsDeleted && f.Path.StartsWith("ImplicitFolder", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task RunSyncAsync_WhenDatabaseDeletedWhileOpen_AutoRecoversAndLogsIssueAndFix()
+    {
+        var actPath = Path.Combine(_testDir, "activities-recover-deleted.json");
+        var folder = Path.Combine(_testDir, "recover-deleted");
+        Directory.CreateDirectory(folder);
+
+        using var activityService = new FolderSyncEr.Client.Platform.ClientActivityService(actPath);
+        using var coord = new SyncCoordinator(_fakeApi, folder, "dev-recover", activityService: activityService);
+
+        await File.WriteAllTextAsync(Path.Combine(folder, "first.txt"), "hello");
+        var r1 = await coord.RunSyncAsync();
+        Assert.True(r1.Success, r1.ErrorMessage);
+
+        // Simulate external deletion of .foldersyncer/sharpsync.db while open
+        var dbPath = Path.Combine(folder, ".foldersyncer", "sharpsync.db");
+        Assert.True(File.Exists(dbPath));
+        File.Delete(dbPath);
+
+        await File.WriteAllTextAsync(Path.Combine(folder, "second.txt"), "world");
+        var r2 = await coord.RunSyncAsync();
+        Assert.True(r2.Success, r2.ErrorMessage);
+        Assert.True(File.Exists(dbPath));
+
+        var activities = activityService.GetActivities();
+        Assert.Contains(activities, a =>
+            a.Activity.Contains("Auto-fixed local sync database", StringComparison.OrdinalIgnoreCase) &&
+            a.Activity.Contains("Issue:", StringComparison.OrdinalIgnoreCase) &&
+            a.Activity.Contains("Fix:", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task RunSyncAsync_WhenDatabaseIsReadOnly_AutoClearsReadOnlyAndLogsIssueAndFix()
+    {
+        var actPath = Path.Combine(_testDir, "activities-recover-ro.json");
+        var folder = Path.Combine(_testDir, "recover-ro");
+        Directory.CreateDirectory(folder);
+
+        using var activityService = new FolderSyncEr.Client.Platform.ClientActivityService(actPath);
+        using (var coord1 = new SyncCoordinator(_fakeApi, folder, "dev-ro", activityService: activityService))
+        {
+            await File.WriteAllTextAsync(Path.Combine(folder, "a.txt"), "initial");
+            var r1 = await coord1.RunSyncAsync();
+            Assert.True(r1.Success, r1.ErrorMessage);
+        }
+
+        // Make sharpsync.db read-only before opening a new coordinator so SQLite opens it readonly and throws SQLITE_READONLY
+        var dbPath = Path.Combine(folder, ".foldersyncer", "sharpsync.db");
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetAttributes(dbPath, File.GetAttributes(dbPath) | FileAttributes.ReadOnly);
+        }
+        else
+        {
+            File.SetUnixFileMode(dbPath, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
+
+        using var coord2 = new SyncCoordinator(_fakeApi, folder, "dev-ro", activityService: activityService);
+        // Write a new file so SharpSync must write to sharpsync.db
+        await File.WriteAllTextAsync(Path.Combine(folder, "b.txt"), "triggers db write");
+        var r2 = await coord2.RunSyncAsync();
+        Assert.True(r2.Success, r2.ErrorMessage);
+
+        var activities = activityService.GetActivities();
+        Assert.Contains(activities, a =>
+            a.Activity.Contains("Auto-fixed local sync database", StringComparison.OrdinalIgnoreCase) &&
+            a.Activity.Contains("Issue:", StringComparison.OrdinalIgnoreCase) &&
+            a.Activity.Contains("cleared read-only permissions", StringComparison.OrdinalIgnoreCase));
+    }
+
     public void Dispose()
     {
         _coordinator.Dispose();
