@@ -3,6 +3,7 @@ using System.Threading.RateLimiting;
 using FolderSyncEr.Server.Data;
 using FolderSyncEr.Server.Endpoints;
 using FolderSyncEr.Server.Services;
+using FolderSyncEr.Server.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
@@ -35,8 +36,8 @@ builder.Services.AddDbContext<ServerDbContext>((sp, options) =>
 // Identity Password Hasher
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 
-// Domain Services
-builder.Services.AddSingleton<IBlobStorageService, BlobStorageService>();
+// Storage & Domain Services
+builder.Services.AddBlobStorage(builder.Configuration);
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IFileService, FileService>();
 builder.Services.AddScoped<ITrashService, TrashService>();
@@ -218,14 +219,16 @@ using (var scope = app.Services.CreateScope())
     await settings.InitializeDefaultSettingsAsync(CancellationToken.None);
 
     var blobStorage = scope.ServiceProvider.GetRequiredService<IBlobStorageService>();
-    blobStorage.CleanupTempFiles();
+    await blobStorage.CleanupTempUploadsAsync(CancellationToken.None);
 }
 
 var serverAssembly = typeof(Program).Assembly;
+var activeStorageProvider = app.Services.GetRequiredService<IBlobStorageService>().ProviderName;
 Log.Information(
-    "FolderSyncEr.Server starting — Version: v{Version}, Compiled: {CompiledUtc:yyyy-MM-dd HH:mm:ss 'UTC'}",
+    "FolderSyncEr.Server starting — Version: v{Version}, Compiled: {CompiledUtc:yyyy-MM-dd HH:mm:ss 'UTC'}, Storage: {StorageProvider}",
     FolderSyncEr.Contracts.BuildInfo.GetVersionString(serverAssembly),
-    FolderSyncEr.Contracts.BuildInfo.GetBuildDateUtc(serverAssembly));
+    FolderSyncEr.Contracts.BuildInfo.GetBuildDateUtc(serverAssembly),
+    activeStorageProvider);
 
 app.Run();
 

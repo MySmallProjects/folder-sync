@@ -1,5 +1,6 @@
 using FolderSyncEr.Contracts;
 using FolderSyncEr.Server.Data;
+using FolderSyncEr.Server.Storage;
 using Microsoft.EntityFrameworkCore;
 
 namespace FolderSyncEr.Server.Services;
@@ -337,40 +338,13 @@ public class TrashService : ITrashService
         await _db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
-        var username = await _db.Users.AsNoTracking()
-            .Where(u => u.Id == userId)
-            .Select(u => u.Username)
-            .FirstOrDefaultAsync(cancellationToken) ?? userId.ToString();
-
         // Remove blobs only after the DB commit so a failed commit never loses content
         foreach (var version in versions)
         {
             await _blobStorage.DeleteBlobAsync(version.BlobRelativePath, cancellationToken);
         }
-        foreach (var item in items.Where(i => !i.IsDirectory))
-        {
-            TryDeleteEmptyBlobDirectory(username, item.Id);
-        }
 
         return new PurgeResponse(items.Count, freedBytes);
-    }
-
-    private void TryDeleteEmptyBlobDirectory(string username, string fileId)
-    {
-        try
-        {
-            var userFolder = _blobStorage.GetUserFolderName(username);
-            var prefix = fileId.Length >= 2 ? fileId[..2] : "00";
-            var dir = Path.Combine(_blobStorage.GetStorageRoot(), userFolder, prefix, fileId);
-            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
-            {
-                Directory.Delete(dir);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not remove blob directory for {FileId}", fileId);
-        }
     }
 
     private async Task PruneOldVersionsAsync(string fileId, long newVersion, CancellationToken cancellationToken)

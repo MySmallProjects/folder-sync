@@ -47,16 +47,6 @@ public class ClientTestServerFixture : WebApplicationFactory<Program>
             {
                 options.UseSqlite($"Data Source={DbPath}");
             });
-
-            var blobDescriptor = services.SingleOrDefault(d => d.ServiceType == typeof(IBlobStorageService));
-            if (blobDescriptor != null) services.Remove(blobDescriptor);
-
-            services.AddSingleton<IBlobStorageService>(sp =>
-            {
-                var config = sp.GetRequiredService<IConfiguration>();
-                var logger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<BlobStorageService>>();
-                return new BlobStorageService(config, logger);
-            });
         });
 
         builder.UseEnvironment("Testing");

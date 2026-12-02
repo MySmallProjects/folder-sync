@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using FolderSyncEr.Contracts;
 using FolderSyncEr.Server.Data;
+using FolderSyncEr.Server.Storage;
 using Microsoft.EntityFrameworkCore;
 
 namespace FolderSyncEr.Server.Services;
@@ -136,11 +137,11 @@ public class FileService : IFileService
             .Select(u => u.Username)
             .FirstOrDefaultAsync(cancellationToken) ?? command.UserId.ToString();
 
-        // Stream into temporary file and compute SHA-256
+        // Stream into temporary staging and compute SHA-256
         TempUploadResult tempResult;
         try
         {
-            tempResult = await _blobStorage.SaveStreamToTempAsync(username, command.InputStream, maxUploadBytes, cancellationToken);
+            tempResult = await _blobStorage.StageUploadAsync(username, command.InputStream, maxUploadBytes, cancellationToken);
         }
         catch (InvalidOperationException ex)
         {
@@ -153,7 +154,7 @@ public class FileService : IFileService
             var cleanProvided = command.ProvidedSha256.Trim().ToLowerInvariant().Trim('"');
             if (cleanProvided != tempResult.ComputedSha256)
             {
-                try { File.Delete(tempResult.TempFilePath); } catch { /* ignore */ }
+                await _blobStorage.AbortTempUploadAsync(tempResult.TempHandle, cancellationToken);
                 return new UploadFileResult(false, false, true, false,
                     $"Hash mismatch: expected {cleanProvided}, computed {tempResult.ComputedSha256}", null, null);
             }
@@ -173,7 +174,7 @@ public class FileService : IFileService
         {
             if (existingFile != null && !existingFile.IsDeleted)
             {
-                try { File.Delete(tempResult.TempFilePath); } catch { /* ignore */ }
+                await _blobStorage.AbortTempUploadAsync(tempResult.TempHandle, cancellationToken);
                 var conflictDto = CreateConflictDto(normalizedPath, command, tempResult, existingFile);
                 return new UploadFileResult(false, true, false, false, "File already exists", null, conflictDto);
             }
@@ -185,7 +186,7 @@ public class FileService : IFileService
             var requiredHash = command.IfMatchSha256.Trim().ToLowerInvariant().Trim('"');
             if (existingFile == null || existingFile.Sha256?.ToLowerInvariant() != requiredHash)
             {
-                try { File.Delete(tempResult.TempFilePath); } catch { /* ignore */ }
+                await _blobStorage.AbortTempUploadAsync(tempResult.TempHandle, cancellationToken);
                 var conflictDto = CreateConflictDto(normalizedPath, command, tempResult, existingFile);
                 return new UploadFileResult(false, true, false, false, "Precondition failed: file content changed on server", null, conflictDto);
             }
@@ -196,7 +197,7 @@ public class FileService : IFileService
         {
             if (existingFile == null || existingFile.Version != command.BaseVersion.Value)
             {
-                try { File.Delete(tempResult.TempFilePath); } catch { /* ignore */ }
+                await _blobStorage.AbortTempUploadAsync(tempResult.TempHandle, cancellationToken);
                 var conflictDto = CreateConflictDto(normalizedPath, command, tempResult, existingFile);
                 return new UploadFileResult(false, true, false, false, "Precondition failed: file version mismatch", null, conflictDto);
             }
@@ -206,12 +207,12 @@ public class FileService : IFileService
         var fileId = existingFile?.Id ?? Guid.NewGuid().ToString("N");
         var newVersion = (existingFile?.Version ?? 0) + 1;
 
-        // Move temp file to final storage destination
+        // Publish staged upload to its final storage destination
         var relativeBlobPath = await _blobStorage.CommitBlobAsync(
             username,
             fileId,
             newVersion,
-            tempResult.TempFilePath,
+            tempResult.TempHandle,
             cancellationToken
         );
 
@@ -561,11 +562,22 @@ public class FileService : IFileService
         return file;
     }
 
-    public Task<StorageInfoDto> GetStorageInfoAsync(int userId, CancellationToken cancellationToken)
+    public async Task<StorageInfoDto> GetStorageInfoAsync(int userId, CancellationToken cancellationToken)
     {
-        var (total, used) = _blobStorage.GetDiskSpaceInfo();
+        var space = await _blobStorage.GetSpaceInfoAsync(cancellationToken);
         var quota = _config.GetValue<long?>("Storage:UserQuotaBytes", null);
-        return Task.FromResult(new StorageInfoDto(total, used, quota));
+
+        if (space != null)
+        {
+            return new StorageInfoDto(space.TotalBytes, space.UsedBytes, quota);
+        }
+
+        // Unbounded backends (e.g. S3) do not have a fixed drive size; fall back to DB-tracked usage
+        var usedBytes = await _db.FileVersions
+            .AsNoTracking()
+            .SumAsync(v => (long?)v.Size, cancellationToken) ?? 0L;
+        var totalBytes = quota ?? Math.Max(usedBytes, 1_000_000_000_000L);
+        return new StorageInfoDto(totalBytes, usedBytes, quota);
     }
 
     private async Task<long> IncrementUserCounterAsync(int userId, CancellationToken cancellationToken)

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using FolderSyncEr.Contracts;
 using FolderSyncEr.Server.Data;
 using FolderSyncEr.Server.Services;
+using FolderSyncEr.Server.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -113,17 +114,12 @@ public static class FileEndpoints
                 .FirstOrDefaultAsync(ct);
 
             var username = GetUsername(user) ?? userId.ToString();
-            var relativeBlobPath = versionRecord?.BlobRelativePath
-                ?? blobStorage.GetBlobRelativePath(username, file.Id, file.Version);
+            var blobKey = versionRecord?.BlobRelativePath
+                ?? blobStorage.GetBlobKey(username, file.Id, file.Version);
 
-            var stream = blobStorage.OpenRead(relativeBlobPath);
-            if (stream == null)
-            {
-                // Fallback to legacy userId-based path if needed
-                var legacyPrefix = file.Id.Length >= 2 ? file.Id[..2] : "00";
-                stream = blobStorage.OpenRead(Path.Combine(userId.ToString(), legacyPrefix, file.Id, $"{file.Version}.blob"));
-            }
-            if (stream == null)
+            var readResult = await blobStorage.OpenReadAsync(blobKey, ct)
+                ?? await blobStorage.OpenReadAsync(blobStorage.GetBlobKey(userId.ToString(), file.Id, file.Version), ct);
+            if (readResult == null)
             {
                 return Results.NotFound();
             }
@@ -138,10 +134,10 @@ public static class FileEndpoints
                 $"Downloaded v{file.Version} ({file.Size} bytes)", httpContext.TraceIdentifier, ct);
 
             return Results.File(
-                fileStream: stream,
+                fileStream: readResult.Content,
                 contentType: "application/octet-stream",
                 fileDownloadName: Path.GetFileName(file.Path),
-                enableRangeProcessing: true
+                enableRangeProcessing: readResult.SupportsRangeProcessing
             );
         })
         .WithName("DownloadFileContent");
@@ -430,16 +426,16 @@ public static class FileEndpoints
                     using var entryStream = entry.Open();
                     try
                     {
-                        var relativeBlobPath = blobPathMap.TryGetValue((item.Id, item.Version), out var recordedPath) && !string.IsNullOrWhiteSpace(recordedPath)
+                        var blobKey = blobPathMap.TryGetValue((item.Id, item.Version), out var recordedPath) && !string.IsNullOrWhiteSpace(recordedPath)
                             ? recordedPath
-                            : blobStorage.GetBlobRelativePath(username, item.Id, item.Version);
+                            : blobStorage.GetBlobKey(username, item.Id, item.Version);
 
-                        using var blobStream = blobStorage.OpenRead(relativeBlobPath)
-                            ?? blobStorage.OpenRead(Path.Combine(userId.ToString(), item.Id.Length >= 2 ? item.Id[..2] : "00", item.Id, $"{item.Version}.blob"));
+                        await using var blobRead = await blobStorage.OpenReadAsync(blobKey, ct)
+                            ?? await blobStorage.OpenReadAsync(blobStorage.GetBlobKey(userId.ToString(), item.Id, item.Version), ct);
 
-                        if (blobStream != null)
+                        if (blobRead != null)
                         {
-                            await blobStream.CopyToAsync(entryStream, ct);
+                            await blobRead.Content.CopyToAsync(entryStream, ct);
                         }
                     }
                     catch

@@ -19,6 +19,7 @@ public class SettingsService : ISettingsService
 
     private static readonly HashSet<string> ReadOnlyKeys = new(StringComparer.OrdinalIgnoreCase)
     {
+        "StorageProvider",
         "StorageRootPath"
     };
 
@@ -81,6 +82,7 @@ public class SettingsService : ISettingsService
         var defaults = new Dictionary<string, string>
         {
             ["MaxUploadBytes"] = _config["Storage:MaxUploadBytes"] ?? (4L * 1024 * 1024 * 1024).ToString(),
+            ["StorageProvider"] = _config["Storage:Provider"] ?? "Local",
             ["StorageRootPath"] = _config["Storage:RootPath"] ?? "storage",
             ["LogRetentionDays"] = "90",
             ["TombstoneRetentionDays"] = "180",
