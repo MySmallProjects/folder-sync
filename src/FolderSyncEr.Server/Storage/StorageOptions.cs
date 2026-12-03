@@ -8,7 +8,7 @@ public sealed class StorageOptions
     public const string SectionName = "Storage";
 
     /// <summary>
-    /// Storage backend provider name. Supported: "Local" (default), "S3", "Smb".
+    /// Storage backend provider name. Supported: "Local" (default), "S3", "Smb", "Sftp", "Ftp".
     /// </summary>
     public string Provider { get; set; } = "Local";
 
@@ -47,6 +47,16 @@ public sealed class StorageOptions
     /// Configuration for the "Smb" storage provider (SMB2/CIFS shares via SMBLibrary).
     /// </summary>
     public SmbStorageOptions Smb { get; set; } = new();
+
+    /// <summary>
+    /// Configuration for the "Sftp" storage provider (SSH/SFTP via SSH.NET).
+    /// </summary>
+    public SftpStorageOptions Sftp { get; set; } = new();
+
+    /// <summary>
+    /// Configuration for the "Ftp" storage provider (FTP/FTPS via FluentFTP).
+    /// </summary>
+    public FtpStorageOptions Ftp { get; set; } = new();
 }
 
 public sealed class S3StorageOptions
@@ -95,4 +105,61 @@ public sealed class SmbStorageOptions
 
     /// <summary>Password for SMB authentication.</summary>
     public string? Password { get; set; }
+}
+
+public sealed class SftpStorageOptions
+{
+    /// <summary>SFTP server hostname or IP address.</summary>
+    public string Host { get; set; } = string.Empty;
+
+    /// <summary>SSH/SFTP port (default: 22).</summary>
+    public int Port { get; set; } = 22;
+
+    /// <summary>Optional base directory on the SFTP server (e.g. "/srv/foldersyncer/blobs" or "blobs").</summary>
+    public string? BasePath { get; set; }
+
+    /// <summary>SSH username.</summary>
+    public string Username { get; set; } = string.Empty;
+
+    /// <summary>Optional password for password authentication.</summary>
+    public string? Password { get; set; }
+
+    /// <summary>Optional path to an SSH private key file (OpenSSH, RSA, ED25519, ECDSA).</summary>
+    public string? PrivateKeyPath { get; set; }
+
+    /// <summary>Optional passphrase for an encrypted SSH private key.</summary>
+    public string? PrivateKeyPassphrase { get; set; }
+
+    /// <summary>
+    /// Optional expected server host key fingerprint (SHA-256 base64 like "SHA256:..." or hex MD5/SHA-256).
+    /// When set, the server's host key is strictly verified on every connection.
+    /// </summary>
+    public string? HostKeyFingerprint { get; set; }
+}
+
+public sealed class FtpStorageOptions
+{
+    /// <summary>FTP/FTPS server hostname or IP address.</summary>
+    public string Host { get; set; } = string.Empty;
+
+    /// <summary>FTP port (default: 21; typically 990 for Implicit FTPS).</summary>
+    public int Port { get; set; } = 21;
+
+    /// <summary>Optional base directory on the FTP server (e.g. "/foldersyncer/blobs").</summary>
+    public string? BasePath { get; set; }
+
+    /// <summary>FTP username (defaults to "anonymous" if empty).</summary>
+    public string? Username { get; set; }
+
+    /// <summary>FTP password.</summary>
+    public string? Password { get; set; }
+
+    /// <summary>TLS encryption mode: "Auto" (default), "Explicit", "Implicit", or "None".</summary>
+    public string EncryptionMode { get; set; } = "Auto";
+
+    /// <summary>Allow self-signed / untrusted TLS certificates for FTPS on private LANs (default: false).</summary>
+    public bool AllowInvalidCertificates { get; set; } = false;
+
+    /// <summary>FTP data connection mode: "AutoPassive" (default), "PASV", "EPSV", or "AutoActive".</summary>
+    public string DataConnectionType { get; set; } = "AutoPassive";
 }

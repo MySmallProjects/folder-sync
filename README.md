@@ -70,7 +70,7 @@ When the server starts up for the first time, it automatically creates the SQLit
 ### 4. Configuration (`appsettings.json`) & Token Lifetimes
 Key configuration sections in `src/FolderSyncEr.Server/appsettings.json`:
 - `ConnectionStrings:DefaultConnection`: SQLite connection string (`Data Source=foldersyncer.db`).
-- `Storage:Provider`: Blob storage backend — `"Local"` (default), `"Smb"` (alias `"Cifs"`), or `"S3"`. See [Storage Providers (`Local`, `Smb`, `S3`)](#storage-providers-local-smb-s3) below.
+- `Storage:Provider`: Blob storage backend — `"Local"` (default), `"Smb"` (alias `"Cifs"`), `"S3"`, `"Sftp"`, or `"Ftp"` (alias `"Ftps"`). See [Storage Providers (`Local`, `Smb`, `S3`, `Sftp`, `Ftp`)](#storage-providers-local-smb-s3-sftp-ftp) below.
 - `Storage:RootPath`: Directory where file blobs are persisted when using the `Local` provider (defaults to `storage/`).
 - `Storage:TempPath`: Optional local scratch directory used to stage in-flight uploads (SHA-256 hashing & conflict checks) before committing to `Smb` or `S3` (defaults to the OS temp folder).
 - `Storage:MaxUploadBytes`: Maximum file upload size in bytes (defaults to `4294967296` = 4 GB).
@@ -404,7 +404,7 @@ All endpoints require a Bearer token (`Authorization: Bearer <token>`) except `/
    - `If-Match: "<baseSha256>"`: Verifies the client's base hash before updating. If changed on the server, responds with `409 Conflict` containing both `client` and `server` version metadata.
    - `If-None-Match: *`: Ensures file does not already exist when uploading a newly created local file.
 
-### Storage Providers (`Local`, `Smb`, `S3`)
+### Storage Providers (`Local`, `Smb`, `S3`, `Sftp`, `Ftp`)
 
 The server abstracts all blob I/O behind `IBlobStorageService` (`src/FolderSyncEr.Server/Storage/`), allowing you to choose the storage backend via `Storage:Provider` with zero client changes. On startup, the server logs the active provider: `FolderSyncEr.Server starting — Version: v..., Storage: <Provider>`.
 
@@ -413,6 +413,8 @@ The server abstracts all blob I/O behind `IBlobStorageService` (`src/FolderSyncE
 | **`Local`** *(default)* | `LocalBlobStorageService` | Single-node servers, local SSD/HDD, or OS-mounted volumes | Yes | OS `DriveInfo` on `Storage:RootPath` |
 | **`Smb`** *(alias: `Cifs`)* | `SmbBlobStorageService` (`SMBLibrary`, pure .NET SMB2) | NAS devices (TrueNAS, Synology, Samba, Windows shares) without needing OS mounts | Yes (seekable SMB stream) | Share capacity via `FileFsFullSizeInformation` |
 | **`S3`** | `S3BlobStorageService` (`AWSSDK.S3`) | AWS S3, MinIO, Cloudflare R2, Backblaze B2, Garage, Ceph | No (non-seekable stream) | DB-tracked `FileVersions` usage vs. `Storage:UserQuotaBytes` |
+| **`Sftp`** | `SftpBlobStorageService` (`SSH.NET`) | Linux/NAS SSH servers, Hetzner Storage Box, remote VPS storage | Yes (seekable SFTP stream) | DB-tracked `FileVersions` usage vs. `Storage:UserQuotaBytes` |
+| **`Ftp`** *(alias: `Ftps`)* | `FtpBlobStorageService` (`FluentFTP`) | Legacy NAS/FTP servers and FTPS (Explicit/Implicit TLS) targets | No (forward-only stream) | DB-tracked `FileVersions` usage vs. `Storage:UserQuotaBytes` |
 
 > [!NOTE]
 > Switching `Storage:Provider` on an existing server does **not** automatically migrate blobs already written to the previous backend. Because all three providers use the same canonical `<username>/<prefix>/<fileId>/<version>.blob` layout, you can migrate by copying existing blob files to the new backend (matching `BasePath` / `KeyPrefix`) while the server is stopped, then updating `Storage:Provider`.
@@ -489,6 +491,48 @@ Works with **AWS S3** as well as S3-compatible services (**MinIO**, **Cloudflare
 - `BucketName` is required; create the bucket before starting the server.
 - Set `ForcePathStyle: true` for MinIO and most self-hosted S3-compatible servers; set `false` for AWS S3 virtual-hosted-style URLs.
 
+#### 4. SFTP (`Sftp`)
+Connects over SSH/SFTP using `SSH.NET`, supporting password auth, SSH private keys (OpenSSH / ED25519 / RSA / ECDSA), and optional host-key fingerprint pinning.
+```json
+"Storage": {
+  "Provider": "Sftp",
+  "TempPath": "/var/tmp/foldersyncer-staging",
+  "Sftp": {
+    "Host": "storage.example.com",
+    "Port": 22,
+    "BasePath": "/srv/foldersyncer/blobs",
+    "Username": "svc-foldersyncer",
+    "Password": "",
+    "PrivateKeyPath": "/etc/foldersyncer/id_ed25519",
+    "PrivateKeyPassphrase": "",
+    "HostKeyFingerprint": "SHA256:..."
+  }
+}
+```
+- `Host`, `Username`, and at least one of `Password` or `PrivateKeyPath` are required.
+- Set `HostKeyFingerprint` (e.g. `SHA256:<base64>` from `ssh-keyscan` / `ssh-keygen -lf`) in production to verify the remote SSH host key.
+
+#### 5. FTP / FTPS (`Ftp`)
+Connects to FTP or FTPS servers using `FluentFTP`.
+```json
+"Storage": {
+  "Provider": "Ftp",
+  "TempPath": "/var/tmp/foldersyncer-staging",
+  "Ftp": {
+    "Host": "ftp.internal.lan",
+    "Port": 21,
+    "BasePath": "/foldersyncer/blobs",
+    "Username": "svc-foldersyncer",
+    "Password": "",
+    "EncryptionMode": "Auto",
+    "AllowInvalidCertificates": false,
+    "DataConnectionType": "AutoPassive"
+  }
+}
+```
+- `EncryptionMode`: `"Auto"` (default — upgrades to Explicit FTPS if supported), `"Explicit"` (require FTPS on port 21), `"Implicit"` (typically port 990), or `"None"` (plain FTP, LAN-only).
+- Set `AllowInvalidCertificates: true` only for self-signed FTPS certificates on a trusted private network.
+
 ---
 
 ### Configuring Storage for Development vs. Production
@@ -524,6 +568,11 @@ Never store SMB passwords, S3 secret keys, or `Jwt:Secret` in plain `appsettings
 | `Storage:S3:BucketName` / `Region` / `ServiceUrl` | `Storage__S3__BucketName`, `Storage__S3__Region`, `Storage__S3__ServiceUrl` |
 | `Storage:S3:ForcePathStyle` / `KeyPrefix` | `Storage__S3__ForcePathStyle`, `Storage__S3__KeyPrefix` |
 | `Storage:S3:AccessKey` / `SecretKey` | `Storage__S3__AccessKey`, `Storage__S3__SecretKey` |
+| `Storage:Sftp:Host` / `Port` / `BasePath` | `Storage__Sftp__Host`, `Storage__Sftp__Port`, `Storage__Sftp__BasePath` |
+| `Storage:Sftp:Username` / `Password` | `Storage__Sftp__Username`, `Storage__Sftp__Password` |
+| `Storage:Sftp:PrivateKeyPath` / `PrivateKeyPassphrase` / `HostKeyFingerprint` | `Storage__Sftp__PrivateKeyPath`, `Storage__Sftp__PrivateKeyPassphrase`, `Storage__Sftp__HostKeyFingerprint` |
+| `Storage:Ftp:Host` / `Port` / `BasePath` | `Storage__Ftp__Host`, `Storage__Ftp__Port`, `Storage__Ftp__BasePath` |
+| `Storage:Ftp:Username` / `Password` / `EncryptionMode` | `Storage__Ftp__Username`, `Storage__Ftp__Password`, `Storage__Ftp__EncryptionMode` |
 
 **Linux (`systemd`) example using a restricted `EnvironmentFile`**:
 1. Create `/etc/foldersyncer/server.env` owned by root/service user with `chmod 600`:

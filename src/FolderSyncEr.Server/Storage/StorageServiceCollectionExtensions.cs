@@ -21,8 +21,10 @@ public static class StorageServiceCollectionExtensions
                 "local" => ActivatorUtilities.CreateInstance<LocalBlobStorageService>(sp),
                 "s3" => ActivatorUtilities.CreateInstance<S3BlobStorageService>(sp),
                 "smb" or "cifs" => ActivatorUtilities.CreateInstance<SmbBlobStorageService>(sp),
+                "sftp" => ActivatorUtilities.CreateInstance<SftpBlobStorageService>(sp),
+                "ftp" or "ftps" => ActivatorUtilities.CreateInstance<FtpBlobStorageService>(sp),
                 _ => throw new InvalidOperationException(
-                    $"Unsupported Storage:Provider '{options.Provider}'. Supported providers: Local, S3, Smb.")
+                    $"Unsupported Storage:Provider '{options.Provider}'. Supported providers: Local, S3, Smb, Sftp, Ftp.")
             };
         });
 
