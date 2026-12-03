@@ -70,7 +70,9 @@ When the server starts up for the first time, it automatically creates the SQLit
 ### 4. Configuration (`appsettings.json`) & Token Lifetimes
 Key configuration sections in `src/FolderSyncEr.Server/appsettings.json`:
 - `ConnectionStrings:DefaultConnection`: SQLite connection string (`Data Source=foldersyncer.db`).
-- `Storage:RootPath`: Directory where file blobs are persisted (defaults to `storage/`).
+- `Storage:Provider`: Blob storage backend — `"Local"` (default), `"Smb"` (alias `"Cifs"`), or `"S3"`. See [Storage Providers (`Local`, `Smb`, `S3`)](#storage-providers-local-smb-s3) below.
+- `Storage:RootPath`: Directory where file blobs are persisted when using the `Local` provider (defaults to `storage/`).
+- `Storage:TempPath`: Optional local scratch directory used to stage in-flight uploads (SHA-256 hashing & conflict checks) before committing to `Smb` or `S3` (defaults to the OS temp folder).
 - `Storage:MaxUploadBytes`: Maximum file upload size in bytes (defaults to `4294967296` = 4 GB).
 - `Storage:VersionRetentionCount`: Number of previous file versions retained for recovery (defaults to `5`).
 - `Jwt:Secret`: Secret key used for signing JWT access tokens (must be at least 256 bits).
@@ -392,15 +394,178 @@ All endpoints require a Bearer token (`Authorization: Bearer <token>`) except `/
 
 ## Server Data & Blob Storage Design
 
-1. **Per-User Blob Layout**: File contents are stored under each user's username folder, indexed by GUID to prevent path traversal and cross-platform filename conflicts:
+1. **Per-User Blob Layout**: File contents are stored under each user's sanitized username prefix, indexed by GUID to prevent path traversal and cross-platform filename conflicts:
    ```
-   <StorageRoot>/<username>/<fileId[0..2]>/<fileId>/<version>.blob
+   <username>/<fileId[0..2]>/<fileId>/<version>.blob
    ```
-2. **Atomic Writes**: Incoming uploads are streamed directly to temporary files (`<StorageRoot>/<username>/.tmp/<guid>.tmp`) while computing SHA-256 incrementally. Once verified, the file is atomically moved (`File.Move`) to its final blob destination.
+2. **Atomic Staged Writes**: Incoming uploads are streamed to a local temporary scratch file (`LocalTempUploadStager`) while computing SHA-256 incrementally and enforcing `Storage:MaxUploadBytes`. Only after hash and optimistic concurrency checks pass is the blob committed to the configured storage backend (`Local`, `Smb`, or `S3`). Rejected or conflicting uploads are discarded locally without writing to remote storage.
 3. **Monotonic Change Sequence**: Changes increment a per-user sequence number (`ChangeSeq`), allowing clients to poll updates reliably without clock-skew issues.
 4. **Optimistic Concurrency**:
    - `If-Match: "<baseSha256>"`: Verifies the client's base hash before updating. If changed on the server, responds with `409 Conflict` containing both `client` and `server` version metadata.
    - `If-None-Match: *`: Ensures file does not already exist when uploading a newly created local file.
+
+### Storage Providers (`Local`, `Smb`, `S3`)
+
+The server abstracts all blob I/O behind `IBlobStorageService` (`src/FolderSyncEr.Server/Storage/`), allowing you to choose the storage backend via `Storage:Provider` with zero client changes. On startup, the server logs the active provider: `FolderSyncEr.Server starting — Version: v..., Storage: <Provider>`.
+
+| Provider (`Storage:Provider`) | Implementation | Best For | HTTP Range (206) | Capacity Reporting (`/api/storage`) |
+|---|---|---|---|---|
+| **`Local`** *(default)* | `LocalBlobStorageService` | Single-node servers, local SSD/HDD, or OS-mounted volumes | Yes | OS `DriveInfo` on `Storage:RootPath` |
+| **`Smb`** *(alias: `Cifs`)* | `SmbBlobStorageService` (`SMBLibrary`, pure .NET SMB2) | NAS devices (TrueNAS, Synology, Samba, Windows shares) without needing OS mounts | Yes (seekable SMB stream) | Share capacity via `FileFsFullSizeInformation` |
+| **`S3`** | `S3BlobStorageService` (`AWSSDK.S3`) | AWS S3, MinIO, Cloudflare R2, Backblaze B2, Garage, Ceph | No (non-seekable stream) | DB-tracked `FileVersions` usage vs. `Storage:UserQuotaBytes` |
+
+> [!NOTE]
+> Switching `Storage:Provider` on an existing server does **not** automatically migrate blobs already written to the previous backend. Because all three providers use the same canonical `<username>/<prefix>/<fileId>/<version>.blob` layout, you can migrate by copying existing blob files to the new backend (matching `BasePath` / `KeyPrefix`) while the server is stopped, then updating `Storage:Provider`.
+
+#### 1. Local Disk (`Local`)
+```json
+"Storage": {
+  "Provider": "Local",
+  "RootPath": "storage",
+  "MaxUploadBytes": 4294967296,
+  "VersionRetentionCount": 5
+}
+```
+- `RootPath` can be relative (resolved against the server directory) or an absolute path (e.g. `/var/lib/foldersyncer/storage` or `D:\FolderSyncEr\storage`).
+
+#### 2. SMB / CIFS Share (`Smb`)
+Connects directly over SMB2 Direct TCP (port `445`) using `SMBLibrary` — no `mount.cifs`, `fstab`, or root privileges required.
+```json
+"Storage": {
+  "Provider": "Smb",
+  "TempPath": "/var/tmp/foldersyncer-staging",
+  "Smb": {
+    "Host": "192.168.1.100",
+    "Port": 445,
+    "ShareName": "foldersyncer",
+    "BasePath": "blobs",
+    "Domain": "",
+    "Username": "svc-foldersyncer",
+    "Password": ""
+  }
+}
+```
+- `Host` and `ShareName` are required.
+- `BasePath` is an optional subfolder inside the share (nested directories are created automatically).
+- `Domain` can be left blank for Samba / local NAS accounts, or set for Active Directory accounts.
+- Leave `Username` and `Password` empty only if your share permits guest/anonymous access.
+
+#### 3. S3-Compatible Object Storage (`S3`)
+Works with **AWS S3** as well as S3-compatible services (**MinIO**, **Cloudflare R2**, **Backblaze B2**, **Garage**, **Ceph**). Files up to 64 MiB use `PutObject`; larger files automatically switch to multipart upload (`TransferUtility`). Trash restore uses server-side `CopyObject`.
+
+**AWS S3 example** (leave `AccessKey`/`SecretKey` empty to use an EC2/ECS IAM role or AWS CLI profile):
+```json
+"Storage": {
+  "Provider": "S3",
+  "TempPath": "/var/tmp/foldersyncer-staging",
+  "S3": {
+    "BucketName": "my-foldersyncer-blobs",
+    "Region": "us-east-1",
+    "ServiceUrl": "",
+    "ForcePathStyle": false,
+    "KeyPrefix": "prod",
+    "AccessKey": "",
+    "SecretKey": ""
+  }
+}
+```
+
+**MinIO / Cloudflare R2 / Backblaze B2 example**:
+```json
+"Storage": {
+  "Provider": "S3",
+  "TempPath": "/var/tmp/foldersyncer-staging",
+  "S3": {
+    "BucketName": "foldersyncer",
+    "Region": "auto",
+    "ServiceUrl": "http://192.168.1.50:9000",
+    "ForcePathStyle": true,
+    "KeyPrefix": "blobs",
+    "AccessKey": "",
+    "SecretKey": ""
+  }
+}
+```
+- `BucketName` is required; create the bucket before starting the server.
+- Set `ForcePathStyle: true` for MinIO and most self-hosted S3-compatible servers; set `false` for AWS S3 virtual-hosted-style URLs.
+
+---
+
+### Configuring Storage for Development vs. Production
+
+#### Development Setup
+1. **Use `appsettings.Development.json` (or `dotnet user-secrets`)** so credentials are never committed to `appsettings.json`:
+   - `src/FolderSyncEr.Server/appsettings.Development.json` already includes a ready-to-edit `Storage:Smb` template. Change `"Provider"` to `"Smb"` (or `"S3"`) and fill in your dev endpoint details.
+   - To keep passwords completely out of the repository directory, store them with .NET User Secrets:
+     ```bash
+     cd src/FolderSyncEr.Server
+     dotnet user-secrets init
+     dotnet user-secrets set "Storage:Provider" "Smb"
+     dotnet user-secrets set "Storage:Smb:Host" "192.168.1.100"
+     dotnet user-secrets set "Storage:Smb:ShareName" "foldersyncer"
+     dotnet user-secrets set "Storage:Smb:Username" "dev-user"
+     dotnet user-secrets set "Storage:Smb:Password" "dev-password"
+     ```
+2. **Run the server** in Development mode:
+   ```bash
+   dotnet run --project src/FolderSyncEr.Server
+   ```
+   Verify the startup log prints `Storage: Smb` (or `Storage: S3` / `Storage: Local`).
+
+#### Production Setup
+Never store SMB passwords, S3 secret keys, or `Jwt:Secret` in plain `appsettings.json` in production. ASP.NET Core automatically overrides any JSON setting using environment variables with `__` (double underscore) as the section separator:
+
+| Setting | Environment Variable |
+|---|---|
+| `Storage:Provider` | `Storage__Provider` (`Local`, `Smb`, or `S3`) |
+| `Storage:TempPath` | `Storage__TempPath` |
+| `Storage:Smb:Host` / `ShareName` / `BasePath` | `Storage__Smb__Host`, `Storage__Smb__ShareName`, `Storage__Smb__BasePath` |
+| `Storage:Smb:Domain` / `Username` / `Password` | `Storage__Smb__Domain`, `Storage__Smb__Username`, `Storage__Smb__Password` |
+| `Storage:S3:BucketName` / `Region` / `ServiceUrl` | `Storage__S3__BucketName`, `Storage__S3__Region`, `Storage__S3__ServiceUrl` |
+| `Storage:S3:ForcePathStyle` / `KeyPrefix` | `Storage__S3__ForcePathStyle`, `Storage__S3__KeyPrefix` |
+| `Storage:S3:AccessKey` / `SecretKey` | `Storage__S3__AccessKey`, `Storage__S3__SecretKey` |
+
+**Linux (`systemd`) example using a restricted `EnvironmentFile`**:
+1. Create `/etc/foldersyncer/server.env` owned by root/service user with `chmod 600`:
+   ```ini
+   ASPNETCORE_ENVIRONMENT=Production
+   ASPNETCORE_URLS=http://127.0.0.1:5000
+   Jwt__Secret=<at-least-32-char-random-secret>
+
+   # Example: SMB backend
+   Storage__Provider=Smb
+   Storage__TempPath=/var/lib/foldersyncer/staging
+   Storage__Smb__Host=nas.internal.lan
+   Storage__Smb__ShareName=foldersyncer
+   Storage__Smb__BasePath=prod-blobs
+   Storage__Smb__Username=svc-foldersyncer
+   Storage__Smb__Password=<strong-password>
+
+   # Or for S3 / MinIO / R2:
+   # Storage__Provider=S3
+   # Storage__TempPath=/var/lib/foldersyncer/staging
+   # Storage__S3__BucketName=foldersyncer-prod
+   # Storage__S3__Region=us-east-1
+   # Storage__S3__ServiceUrl=https://s3.internal.lan
+   # Storage__S3__ForcePathStyle=true
+   # Storage__S3__AccessKey=<access-key>
+   # Storage__S3__SecretKey=<secret-key>
+   ```
+2. Reference it from your `systemd` unit:
+   ```ini
+   [Service]
+   User=foldersyncer
+   EnvironmentFile=/etc/foldersyncer/server.env
+   ExecStart=/opt/foldersyncer/FolderSyncEr.Server
+   ```
+
+**Production recommendations for remote storage (`Smb` / `S3`)**:
+- **Size `Storage:TempPath` appropriately**: Point `Storage:TempPath` at a fast local disk (not a tiny `tmpfs` RAM disk) with enough free space for concurrent uploads up to `Storage:MaxUploadBytes`.
+- **Keep SQLite on local disk**: Always keep `ConnectionStrings:DefaultConnection` (`foldersyncer.db`) on a local filesystem — never place a SQLite database file on an SMB share.
+- **Least-privilege credentials**:
+  - For **SMB**, create a dedicated service account with read/write/delete permissions restricted to only the target share/folder.
+  - For **AWS S3**, prefer an IAM Role (instance profile / IRSA) with `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, and `s3:ListBucket` scoped to the bucket/prefix instead of static keys.
+  - For **S3-compatible** endpoints (MinIO/R2/B2), use an HTTPS `ServiceUrl` in production.
 
 ---
 

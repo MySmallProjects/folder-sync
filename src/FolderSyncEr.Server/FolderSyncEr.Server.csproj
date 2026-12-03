@@ -13,9 +13,7 @@
     <BuildVersionFile>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\build.version'))</BuildVersionFile>
   </PropertyGroup>
 
-  <Target Name="AutoIncrementBuildVersion"
-          BeforeTargets="BeforeCompile;CoreCompile"
-          Condition="'$(DesignTimeBuild)' != 'true'">
+  <Target Name="AutoIncrementBuildVersion" BeforeTargets="BeforeCompile;CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
     <ReadLinesFromFile File="$(BuildVersionFile)" Condition="Exists('$(BuildVersionFile)')">
       <Output TaskParameter="Lines" ItemName="_CurrentBuildLines" />
     </ReadLinesFromFile>
@@ -43,16 +41,22 @@
   </Target>
 
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.0.103.1" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.12" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.12" />
     <PackageReference Include="Microsoft.Extensions.Identity.Core" Version="8.0.12" />
     <PackageReference Include="Serilog.AspNetCore" Version="8.0.3" />
     <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+    <PackageReference Include="SMBLibrary" Version="1.5.8.1" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\FolderSyncEr.Contracts\FolderSyncEr.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="FolderSyncEr.Server.IntegrationTests" />
   </ItemGroup>
 
 </Project>

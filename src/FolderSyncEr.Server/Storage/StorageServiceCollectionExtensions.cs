@@ -19,8 +19,10 @@ public static class StorageServiceCollectionExtensions
             return provider.ToLowerInvariant() switch
             {
                 "local" => ActivatorUtilities.CreateInstance<LocalBlobStorageService>(sp),
+                "s3" => ActivatorUtilities.CreateInstance<S3BlobStorageService>(sp),
+                "smb" or "cifs" => ActivatorUtilities.CreateInstance<SmbBlobStorageService>(sp),
                 _ => throw new InvalidOperationException(
-                    $"Unsupported Storage:Provider '{options.Provider}'. Supported providers: Local.")
+                    $"Unsupported Storage:Provider '{options.Provider}'. Supported providers: Local, S3, Smb.")
             };
         });
 
