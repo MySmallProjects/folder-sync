@@ -91,6 +91,15 @@ public record FileListResponse(
     DateTime ServerTimeUtc
 );
 
+public record FileVersionDto(
+    long Version,
+    string Sha256,
+    long Size,
+    DateTime CreatedUtc,
+    string? DeviceId,
+    bool IsCurrent
+);
+
 public record FileVersionInfoDto(
     long? Version,
     string? Sha256,

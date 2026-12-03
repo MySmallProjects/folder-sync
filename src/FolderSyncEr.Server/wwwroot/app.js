@@ -15,6 +15,7 @@ let allUsers = [];
 let selectedNodePath = null;
 let selectedNodeIsDir = false;
 let activePasswordEditUserId = null;
+let detailsRenderSeq = 0;
 const expandedPaths = new Set();
 
 // DOM Elements
@@ -942,6 +943,7 @@ function createNodeDom(node, depth) {
 // Item Metadata & Actions (Download, Preview, Rename, Delete, Restore)
 // ----------------------------------------------------------------------------
 function renderDetails(node) {
+    const renderToken = ++detailsRenderSeq;
     const dto = node.fileDto;
     const typeLabel = node.isDirectory ? 'Folder' : 'File';
 
@@ -961,6 +963,7 @@ function renderDetails(node) {
         html += `
             <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px;">
                 ${(!node.isDirectory && dto) ? '<button id="download-file-btn" class="btn sm" type="button">⬇ Download</button>' : ''}
+                ${node.isDirectory ? '<button id="download-folder-btn" class="btn sm" type="button">⬇ Download Zip</button>' : ''}
                 ${(!node.isDirectory && dto && isPreviewableText(node.name, dto.size)) ? '<button id="preview-file-btn" class="btn sm secondary" type="button">👁 Preview Text</button>' : ''}
                 ${node.isDirectory ? '<button id="upload-into-folder-btn" class="btn sm success" type="button">⬆ Upload Here</button>' : ''}
                 <button id="rename-item-btn" class="btn sm secondary" type="button">✏️ Rename / Move</button>
@@ -982,6 +985,15 @@ function renderDetails(node) {
             <div class="detail-item">
                 <span class="detail-label">Contained Files</span>
                 <span class="detail-value">${node.fileCount} (${formatBytes(node.totalSize)})</span>
+            </div>
+        `;
+    } else if (dto && !node.isDeleted) {
+        html += `
+            <div class="detail-item" id="versions-section">
+                <span class="detail-label">Versions</span>
+                <div id="versions-container" class="versions-list">
+                    <div class="version-row"><span class="version-meta">Loading versions...</span></div>
+                </div>
             </div>
         `;
     }
@@ -1026,6 +1038,11 @@ function renderDetails(node) {
         downloadBtn.addEventListener('click', () => downloadFile(dto));
     }
 
+    const downloadFolderBtn = document.getElementById('download-folder-btn');
+    if (downloadFolderBtn) {
+        downloadFolderBtn.addEventListener('click', () => downloadFolderZip(node, downloadFolderBtn));
+    }
+
     const previewBtn = document.getElementById('preview-file-btn');
     if (previewBtn && dto) {
         previewBtn.addEventListener('click', () => previewTextFile(dto));
@@ -1054,6 +1071,10 @@ function renderDetails(node) {
     const restoreBtn = document.getElementById('restore-item-btn');
     if (restoreBtn && dto) {
         restoreBtn.addEventListener('click', () => restoreItemFromTrash(dto));
+    }
+
+    if (!node.isDirectory && dto && !node.isDeleted) {
+        loadFileVersions(dto, renderToken);
     }
 }
 
@@ -1219,22 +1240,164 @@ async function restoreItemFromTrash(dto) {
     }
 }
 
+async function loadFileVersions(dto, renderToken) {
+    const container = document.getElementById('versions-container');
+    if (!container) return;
+
+    try {
+        const res = await apiFetch(`/api/files/${encodeURIComponent(dto.id)}/versions`);
+        if (renderToken !== detailsRenderSeq) return;
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
+
+        const versions = await res.json();
+        if (renderToken !== detailsRenderSeq) return;
+
+        if (!Array.isArray(versions) || versions.length === 0) {
+            container.innerHTML = '<div class="version-row"><span class="version-meta">No stored versions found.</span></div>';
+            return;
+        }
+
+        container.innerHTML = '';
+        for (const ver of versions) {
+            const row = document.createElement('div');
+            row.className = 'version-row';
+
+            const top = document.createElement('div');
+            top.className = 'version-row-top';
+
+            const link = document.createElement('a');
+            link.href = '#';
+            link.className = 'version-link';
+            link.textContent = `⬇ Version ${ver.version}`;
+            link.title = `Download version ${ver.version} of ${dto.path}`;
+            link.addEventListener('click', (e) => {
+                e.preventDefault();
+                downloadFileVersion(dto, ver, link);
+            });
+            top.appendChild(link);
+
+            if (ver.isCurrent) {
+                const badge = document.createElement('span');
+                badge.className = 'badge online';
+                badge.style.fontSize = '10px';
+                badge.style.padding = '1px 6px';
+                badge.textContent = 'Latest';
+                top.appendChild(badge);
+            }
+
+            const meta = document.createElement('div');
+            meta.className = 'version-meta';
+            const parts = [formatBytes(ver.size), formatUtc(ver.createdUtc)];
+            if (ver.sha256) {
+                parts.push(ver.sha256.substring(0, 8));
+            }
+            if (ver.deviceId) {
+                parts.push(ver.deviceId);
+            }
+            meta.textContent = parts.join(' • ');
+
+            row.appendChild(top);
+            row.appendChild(meta);
+            container.appendChild(row);
+        }
+    } catch (err) {
+        if (renderToken !== detailsRenderSeq) return;
+        if (err.message !== 'Unauthorized') {
+            container.innerHTML = `<div class="version-row"><span style="color:#f87171; font-size:12px;">Failed to load versions: ${escapeHtml(err.message)}</span></div>`;
+        }
+    }
+}
+
 async function downloadFile(dto) {
     try {
         const res = await apiFetch(`/api/files/${encodeURIComponent(dto.id)}/content`);
         if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
         const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = dto.path.split('/').pop() || 'download';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        triggerBlobDownload(blob, dto.path.split('/').pop() || 'download');
     } catch (err) {
         showBrowserError(`Error downloading file: ${err.message}`);
     }
+}
+
+async function downloadFileVersion(dto, versionItem, triggerEl) {
+    hideBrowserBanner();
+    const originalText = triggerEl ? triggerEl.textContent : '';
+    if (triggerEl) {
+        triggerEl.classList.add('downloading');
+        triggerEl.textContent = `⏳ Downloading v${versionItem.version}...`;
+    }
+    try {
+        const res = await apiFetch(`/api/files/${encodeURIComponent(dto.id)}/versions/${encodeURIComponent(versionItem.version)}/content`);
+        if (!res.ok) {
+            const msg = await extractErrorMessage(res, `Download failed (HTTP ${res.status})`);
+            throw new Error(msg);
+        }
+        const blob = await res.blob();
+        const baseName = dto.path.split('/').pop() || 'download';
+        const downloadName = buildVersionedFileName(baseName, versionItem.version, Boolean(versionItem.isCurrent));
+        triggerBlobDownload(blob, downloadName);
+    } catch (err) {
+        if (err.message !== 'Unauthorized') {
+            showBrowserError(`Error downloading version ${versionItem.version}: ${err.message}`);
+        }
+    } finally {
+        if (triggerEl) {
+            triggerEl.classList.remove('downloading');
+            triggerEl.textContent = originalText;
+        }
+    }
+}
+
+async function downloadFolderZip(node, triggerEl) {
+    hideBrowserBanner();
+    const originalText = triggerEl ? triggerEl.textContent : '';
+    if (triggerEl) {
+        if ('disabled' in triggerEl) triggerEl.disabled = true;
+        triggerEl.classList.add('downloading');
+        triggerEl.textContent = '⏳ Preparing zip...';
+    }
+    try {
+        const res = await apiFetch(`/api/directories/download?path=${encodeURIComponent(node.path)}`);
+        if (!res.ok) {
+            const msg = await extractErrorMessage(res, `Folder download failed (HTTP ${res.status})`);
+            throw new Error(msg);
+        }
+        const blob = await res.blob();
+        const folderName = (node.name || 'folder').replace(/[/\\]+/g, '');
+        triggerBlobDownload(blob, `${folderName}.zip`);
+    } catch (err) {
+        if (err.message !== 'Unauthorized') {
+            showBrowserError(`Error downloading folder zip: ${err.message}`);
+        }
+    } finally {
+        if (triggerEl) {
+            if ('disabled' in triggerEl) triggerEl.disabled = false;
+            triggerEl.classList.remove('downloading');
+            triggerEl.textContent = originalText;
+        }
+    }
+}
+
+function triggerBlobDownload(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
+function buildVersionedFileName(fileName, version, isCurrent) {
+    if (isCurrent || !fileName) return fileName || 'download';
+    const dotIdx = fileName.lastIndexOf('.');
+    if (dotIdx <= 0) {
+        return `${fileName}.v${version}`;
+    }
+    return `${fileName.substring(0, dotIdx)}.v${version}${fileName.substring(dotIdx)}`;
 }
 
 async function previewTextFile(dto) {

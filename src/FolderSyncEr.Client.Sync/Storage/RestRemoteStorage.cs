@@ -133,24 +133,37 @@ public sealed class RestRemoteStorage : ISyncStorage
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!_snapshot.TryGetFileDto(path, out var dto) || dto == null)
+        try
         {
-            dto = await _api.GetFileMetaByPathAsync(path, cancellationToken);
-        }
+            if (!_snapshot.TryGetFileDto(path, out var dto) || dto == null)
+            {
+                dto = await _api.GetFileMetaByPathAsync(path, cancellationToken);
+            }
 
-        if (dto == null || dto.IsDeleted)
+            if (dto == null || dto.IsDeleted)
+            {
+                throw new FileNotFoundException($"Remote file '{path}' does not exist.");
+            }
+
+            var stream = await _api.DownloadFileStreamAsync(dto.Id, null, cancellationToken);
+
+            return new ProgressTrackingStream(
+                stream,
+                path,
+                dto.Size,
+                StorageOperation.Download,
+                args => ProgressChanged?.Invoke(this, args));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            throw new FileNotFoundException($"Remote file '{path}' does not exist.");
+            throw;
         }
-
-        var stream = await _api.DownloadFileStreamAsync(dto.Id, null, cancellationToken);
-
-        return new ProgressTrackingStream(
-            stream,
-            path,
-            dto.Size,
-            StorageOperation.Download,
-            args => ProgressChanged?.Invoke(this, args));
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Remote read failed for '{Path}'", path);
+            _failureRegistry.RecordFailure(path, ex);
+            throw;
+        }
     }
 
     public async Task WriteFileAsync(string path, Stream content, CancellationToken cancellationToken = default)

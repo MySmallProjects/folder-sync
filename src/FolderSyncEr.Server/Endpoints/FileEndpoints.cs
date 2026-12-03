@@ -142,6 +142,101 @@ public static class FileEndpoints
         })
         .WithName("DownloadFileContent");
 
+        // GET /api/files/{id}/versions
+        group.MapGet("files/{id}/versions", async (
+            ClaimsPrincipal user,
+            IFileService fileService,
+            ServerDbContext db,
+            [FromRoute] string id,
+            CancellationToken ct) =>
+        {
+            var userId = GetUserId(user);
+            var file = await fileService.GetFileByIdAsync(userId, id, ct);
+            if (file == null || file.IsDirectory)
+            {
+                return Results.NotFound();
+            }
+
+            var versions = await db.FileVersions.AsNoTracking()
+                .Where(v => v.FileId == file.Id)
+                .OrderByDescending(v => v.Version)
+                .ToListAsync(ct);
+
+            var currentVersion = versions.FirstOrDefault(v => v.Version == file.Version)?.Version
+                ?? versions.FirstOrDefault()?.Version;
+
+            var result = versions.Select(v => new FileVersionDto(
+                v.Version,
+                v.Sha256,
+                v.Size,
+                v.CreatedUtc,
+                v.DeviceId,
+                currentVersion.HasValue && v.Version == currentVersion.Value
+            )).ToList();
+
+            return Results.Ok(result);
+        })
+        .WithName("ListFileVersions");
+
+        // GET /api/files/{id}/versions/{version}/content
+        group.MapGet("files/{id}/versions/{version:long}/content", async (
+            ClaimsPrincipal user,
+            IFileService fileService,
+            ServerDbContext db,
+            IBlobStorageService blobStorage,
+            ILogService logService,
+            [FromRoute] string id,
+            [FromRoute] long version,
+            HttpContext httpContext,
+            CancellationToken ct) =>
+        {
+            var userId = GetUserId(user);
+            var file = await fileService.GetFileByIdAsync(userId, id, ct);
+            if (file == null || file.IsDeleted || file.IsDirectory)
+            {
+                return Results.NotFound();
+            }
+
+            var versionRecord = await db.FileVersions.AsNoTracking()
+                .FirstOrDefaultAsync(v => v.FileId == file.Id && v.Version == version, ct);
+            if (versionRecord == null)
+            {
+                return Results.NotFound();
+            }
+
+            var username = GetUsername(user) ?? userId.ToString();
+            var blobKey = !string.IsNullOrWhiteSpace(versionRecord.BlobRelativePath)
+                ? versionRecord.BlobRelativePath
+                : blobStorage.GetBlobKey(username, file.Id, versionRecord.Version);
+
+            var readResult = await blobStorage.OpenReadAsync(blobKey, ct)
+                ?? await blobStorage.OpenReadAsync(blobStorage.GetBlobKey(userId.ToString(), file.Id, versionRecord.Version), ct);
+            if (readResult == null)
+            {
+                return Results.NotFound();
+            }
+
+            if (!string.IsNullOrEmpty(versionRecord.Sha256))
+            {
+                httpContext.Response.Headers.ETag = $"\"{versionRecord.Sha256}\"";
+            }
+            httpContext.Response.Headers[ApiHeaders.LastModifiedUtc] = versionRecord.CreatedUtc.ToString("o");
+
+            await logService.LogAsync(userId, GetDeviceId(user), "Download", file.Path, "Success",
+                $"Downloaded v{versionRecord.Version} ({versionRecord.Size} bytes)", httpContext.TraceIdentifier, ct);
+
+            var isCurrent = versionRecord.Version == file.Version;
+            var downloadName = BuildVersionedFileName(file.Path, versionRecord.Version, isCurrent);
+
+            return Results.File(
+                fileStream: readResult.Content,
+                contentType: "application/octet-stream",
+                fileDownloadName: downloadName,
+                enableRangeProcessing: readResult.SupportsRangeProcessing
+            );
+        })
+        .WithName("DownloadFileVersionContent");
+
         // PUT /api/files?path=
         group.MapPut("files", async (
             ClaimsPrincipal user,
@@ -449,6 +544,159 @@ public static class FileEndpoints
         })
         .WithName("ExportUserFilesZip");
 
+        // GET /api/directories/download?path=
+        group.MapGet("directories/download", async (
+            ClaimsPrincipal user,
+            ServerDbContext db,
+            IBlobStorageService blobStorage,
+            ILogService logService,
+            [FromQuery] string path,
+            HttpContext httpContext,
+            CancellationToken ct) =>
+        {
+            if (!PathRules.TryValidatePath(path, out var normalizedPath, out var pathError))
+            {
+                return Results.BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Directory Path",
+                    Detail = pathError,
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            var userId = GetUserId(user);
+            var username = GetUsername(user) ?? await db.Users.AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => u.Username)
+                .FirstOrDefaultAsync(ct) ?? userId.ToString();
+
+            var pathKey = PathRules.ToLookupKey(normalizedPath);
+            var prefix = pathKey + "/";
+
+            var matchingItems = await db.Files.AsNoTracking()
+                .Where(f => f.UserId == userId && !f.IsDeleted && (f.PathKey == pathKey || f.PathKey.StartsWith(prefix)))
+                .ToListAsync(ct);
+
+            var rootItem = matchingItems.FirstOrDefault(f => f.PathKey == pathKey);
+            if (rootItem != null && !rootItem.IsDirectory)
+            {
+                return Results.NotFound();
+            }
+
+            var descendants = matchingItems
+                .Where(f => f.PathKey.StartsWith(prefix))
+                .OrderByDescending(f => f.IsDirectory)
+                .ThenBy(f => f.Path)
+                .ToList();
+
+            if (rootItem == null && descendants.Count == 0)
+            {
+                return Results.NotFound();
+            }
+
+            var fileIds = descendants.Where(i => !i.IsDirectory).Select(i => i.Id).ToList();
+            var versionBlobPaths = fileIds.Count > 0
+                ? await db.FileVersions.AsNoTracking()
+                    .Where(v => fileIds.Contains(v.FileId))
+                    .Select(v => new { v.FileId, v.Version, v.BlobRelativePath })
+                    .ToListAsync(ct)
+                : [];
+
+            var blobPathMap = versionBlobPaths
+                .GroupBy(v => (v.FileId, v.Version))
+                .ToDictionary(g => g.Key, g => g.First().BlobRelativePath);
+
+            var latestVersionByFileId = versionBlobPaths
+                .GroupBy(v => v.FileId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.OrderByDescending(v => v.Version).First()
+                );
+
+            var normalizedPrefix = normalizedPath.Replace('\\', '/').Trim('/') + "/";
+            var memStream = new MemoryStream();
+            var zippedFileCount = 0;
+
+            using (var archive = new System.IO.Compression.ZipArchive(memStream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var addedDirs = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var item in descendants)
+                {
+                    var itemPath = item.Path.Replace('\\', '/').Trim('/');
+                    if (!itemPath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var relativeEntryPath = itemPath[normalizedPrefix.Length..].Trim('/');
+                    if (string.IsNullOrWhiteSpace(relativeEntryPath))
+                    {
+                        continue;
+                    }
+
+                    if (item.IsDirectory)
+                    {
+                        var dirEntryName = relativeEntryPath + "/";
+                        if (addedDirs.Add(dirEntryName))
+                        {
+                            var dirEntry = archive.CreateEntry(dirEntryName, System.IO.Compression.CompressionLevel.NoCompression);
+                            dirEntry.LastWriteTime = item.LastModifiedUtc;
+                        }
+                        continue;
+                    }
+
+                    var entry = archive.CreateEntry(relativeEntryPath, System.IO.Compression.CompressionLevel.Fastest);
+                    entry.LastWriteTime = item.LastModifiedUtc;
+                    using var entryStream = entry.Open();
+                    try
+                    {
+                        string blobKey;
+                        long blobVersion = item.Version;
+                        if (blobPathMap.TryGetValue((item.Id, item.Version), out var recordedPath) && !string.IsNullOrWhiteSpace(recordedPath))
+                        {
+                            blobKey = recordedPath;
+                        }
+                        else if (latestVersionByFileId.TryGetValue(item.Id, out var latestVer) && !string.IsNullOrWhiteSpace(latestVer.BlobRelativePath))
+                        {
+                            blobKey = latestVer.BlobRelativePath;
+                            blobVersion = latestVer.Version;
+                        }
+                        else
+                        {
+                            blobKey = blobStorage.GetBlobKey(username, item.Id, item.Version);
+                        }
+
+                        await using var blobRead = await blobStorage.OpenReadAsync(blobKey, ct)
+                            ?? await blobStorage.OpenReadAsync(blobStorage.GetBlobKey(userId.ToString(), item.Id, blobVersion), ct);
+
+                        if (blobRead != null)
+                        {
+                            await blobRead.Content.CopyToAsync(entryStream, ct);
+                            zippedFileCount++;
+                        }
+                    }
+                    catch
+                    {
+                        // Blob missing, continue
+                    }
+                }
+            }
+
+            await logService.LogAsync(userId, GetDeviceId(user), "Download", normalizedPath, "Success",
+                $"Downloaded folder zip ({zippedFileCount} file(s))", httpContext.TraceIdentifier, ct);
+
+            memStream.Position = 0;
+            var folderName = Path.GetFileName(normalizedPath.TrimEnd('/'));
+            if (string.IsNullOrWhiteSpace(folderName))
+            {
+                folderName = "folder";
+            }
+
+            return Results.File(memStream, "application/zip", $"{folderName}.zip");
+        })
+        .WithName("DownloadDirectoryZip");
+
         // GET /api/storage
         group.MapGet("storage", async (
             ClaimsPrincipal user,
@@ -478,6 +726,24 @@ public static class FileEndpoints
     private static string? GetDeviceId(ClaimsPrincipal user)
     {
         return user.FindFirstValue("did");
+    }
+
+    private static string BuildVersionedFileName(string filePath, long version, bool isCurrent)
+    {
+        var fileName = Path.GetFileName(filePath);
+        if (isCurrent || string.IsNullOrEmpty(fileName))
+        {
+            return fileName;
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        if (string.IsNullOrEmpty(stem))
+        {
+            return $"{fileName}.v{version}";
+        }
+
+        return $"{stem}.v{version}{ext}";
     }
 }
 

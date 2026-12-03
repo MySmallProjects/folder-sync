@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -81,6 +83,61 @@ public class RestRemoteStorageTests
         Assert.True(failureRegistry.HasFailed("conflict.txt"));
     }
 
+    [Fact]
+    public async Task ReadFileAsync_OnHttpNotFound_RecordsFailureInRegistry()
+    {
+        var fakeApi = new FakeFileSyncApi
+        {
+            DownloadException = new HttpRequestException("Response status code does not indicate success: 404 (Not Found).", null, HttpStatusCode.NotFound)
+        };
+        var snapshot = new RemoteSnapshot();
+        snapshot.AddOrUpdate(new FileDto("id-404", "missing-blob.png", false, 32046, "sha", 3, DateTime.UtcNow, DateTime.UtcNow, "dev", false, 1));
+        var failureRegistry = new RunFailureRegistry();
+        var storage = new RestRemoteStorage(fakeApi, snapshot, failureRegistry);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => storage.ReadFileAsync("missing-blob.png"));
+
+        Assert.True(failureRegistry.HasFailed("missing-blob.png"));
+        Assert.True(failureRegistry.TryGetFailure("missing-blob.png", out var recorded));
+        Assert.IsType<HttpRequestException>(recorded);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WhenRemoteFileMissing_RecordsFailureInRegistry()
+    {
+        var fakeApi = new FakeFileSyncApi();
+        var snapshot = new RemoteSnapshot();
+        var failureRegistry = new RunFailureRegistry();
+        var storage = new RestRemoteStorage(fakeApi, snapshot, failureRegistry);
+
+        await Assert.ThrowsAsync<FileNotFoundException>(() => storage.ReadFileAsync("does-not-exist.txt"));
+
+        Assert.True(failureRegistry.HasFailed("does-not-exist.txt"));
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WhenCanceled_DoesNotRecordFailureInRegistry()
+    {
+        using var cts = new CancellationTokenSource();
+        var fakeApi = new FakeFileSyncApi
+        {
+            OnDownload = ct =>
+            {
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return new MemoryStream();
+            }
+        };
+        var snapshot = new RemoteSnapshot();
+        snapshot.AddOrUpdate(new FileDto("id-cancel", "canceled.txt", false, 10, "sha", 1, DateTime.UtcNow, DateTime.UtcNow, "dev", false, 1));
+        var failureRegistry = new RunFailureRegistry();
+        var storage = new RestRemoteStorage(fakeApi, snapshot, failureRegistry);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => storage.ReadFileAsync("canceled.txt", cts.Token));
+
+        Assert.False(failureRegistry.HasFailed("canceled.txt"));
+    }
+
     private class FakeFileSyncApi : IFileSyncApi
     {
         public string ServerUrl { get; set; } = "http://localhost:5000";
@@ -88,6 +145,8 @@ public class RestRemoteStorageTests
         public int DownloadCallCount { get; private set; }
         public int UploadCallCount { get; private set; }
         public bool ShouldSimulateConflict { get; set; }
+        public Exception? DownloadException { get; set; }
+        public Func<CancellationToken, Stream>? OnDownload { get; set; }
 
         public Task<ApiConnectionStatus> CheckConnectionAsync(CancellationToken ct = default) =>
             Task.FromResult(new ApiConnectionStatus(true, "Healthy", "1.0", DateTime.UtcNow, 5, null));
@@ -110,6 +169,14 @@ public class RestRemoteStorageTests
         public Task<Stream> DownloadFileStreamAsync(string id, (long from, long? to)? range = null, CancellationToken ct = default)
         {
             DownloadCallCount++;
+            if (DownloadException != null)
+            {
+                throw DownloadException;
+            }
+            if (OnDownload != null)
+            {
+                return Task.FromResult(OnDownload(ct));
+            }
             return Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes("downloaded")));
         }
 

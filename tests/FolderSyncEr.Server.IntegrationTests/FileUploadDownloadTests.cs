@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -130,6 +131,124 @@ public class FileUploadDownloadTests : IClassFixture<TestServerFixture>
         Assert.Equal(HttpStatusCode.PartialContent, rangeRes.StatusCode);
         var rangeBytes = await rangeRes.Content.ReadAsByteArrayAsync();
         Assert.Equal("56789", Encoding.UTF8.GetString(rangeBytes));
+    }
+
+    [Fact]
+    public async Task FileVersions_ListAndDownloadSpecificVersion_ReturnsExactBytesForEachVersion()
+    {
+        var (client, _) = await _fixture.CreateAuthenticatedClientAsync(deviceId: "dev-versions");
+        var filePath = "docs/notes.txt";
+
+        var v1Bytes = Encoding.UTF8.GetBytes("Version 1 content");
+        var v2Bytes = Encoding.UTF8.GetBytes("Version 2 updated content");
+        var v3Bytes = Encoding.UTF8.GetBytes("Version 3 final content");
+
+        FileDto? latestDto = null;
+        foreach (var payload in new[] { v1Bytes, v2Bytes, v3Bytes })
+        {
+            var sha = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+            using var req = new HttpRequestMessage(HttpMethod.Put, $"{ApiRoutes.Files}?path={filePath}");
+            req.Content = new ByteArrayContent(payload);
+            req.Headers.Add(ApiHeaders.ContentSha256, sha);
+            var res = await client.SendAsync(req);
+            Assert.True(res.IsSuccessStatusCode);
+            latestDto = await res.Content.ReadFromJsonAsync<FileDto>();
+        }
+
+        Assert.NotNull(latestDto);
+        Assert.Equal(3, latestDto.Version);
+
+        // List versions
+        var listRes = await client.GetAsync($"api/files/{latestDto.Id}/versions");
+        Assert.Equal(HttpStatusCode.OK, listRes.StatusCode);
+        var versions = await listRes.Content.ReadFromJsonAsync<List<FileVersionDto>>();
+        Assert.NotNull(versions);
+        Assert.Equal(3, versions.Count);
+        Assert.Equal(new long[] { 3L, 2L, 1L }, versions.Select(v => v.Version).ToArray());
+        Assert.True(versions[0].IsCurrent);
+        Assert.False(versions[1].IsCurrent);
+        Assert.False(versions[2].IsCurrent);
+
+        // Download v1
+        var v1Res = await client.GetAsync($"api/files/{latestDto.Id}/versions/1/content");
+        Assert.Equal(HttpStatusCode.OK, v1Res.StatusCode);
+        Assert.Equal(v1Bytes, await v1Res.Content.ReadAsByteArrayAsync());
+        Assert.Equal("notes.v1.txt", v1Res.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+
+        // Download v2
+        var v2Res = await client.GetAsync($"api/files/{latestDto.Id}/versions/2/content");
+        Assert.Equal(HttpStatusCode.OK, v2Res.StatusCode);
+        Assert.Equal(v2Bytes, await v2Res.Content.ReadAsByteArrayAsync());
+        Assert.Equal("notes.v2.txt", v2Res.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+
+        // Download v3 (current)
+        var v3Res = await client.GetAsync($"api/files/{latestDto.Id}/versions/3/content");
+        Assert.Equal(HttpStatusCode.OK, v3Res.StatusCode);
+        Assert.Equal(v3Bytes, await v3Res.Content.ReadAsByteArrayAsync());
+        Assert.Equal("notes.txt", v3Res.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+
+        // Nonexistent version returns 404
+        var missingRes = await client.GetAsync($"api/files/{latestDto.Id}/versions/99/content");
+        Assert.Equal(HttpStatusCode.NotFound, missingRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task DownloadDirectoryZip_ReturnsOnlyFolderContentsWithRelativePaths()
+    {
+        var (client, _) = await _fixture.CreateAuthenticatedClientAsync(deviceId: "dev-zip");
+
+        async Task<FileDto> UploadAsync(string path, string text)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            using var req = new HttpRequestMessage(HttpMethod.Put, $"{ApiRoutes.Files}?path={Uri.EscapeDataString(path)}");
+            req.Content = new ByteArrayContent(bytes);
+            req.Headers.Add(ApiHeaders.ContentSha256, sha);
+            var res = await client.SendAsync(req);
+            Assert.True(res.IsSuccessStatusCode);
+            return (await res.Content.ReadFromJsonAsync<FileDto>())!;
+        }
+
+        await UploadAsync("projects/alpha/readme.md", "Alpha readme v1");
+        await UploadAsync("projects/alpha/readme.md", "Alpha readme v2");
+        await UploadAsync("projects/alpha/sub/data.json", "{\"ok\":true}");
+        var deletedFile = await UploadAsync("projects/alpha/removed.txt", "should not be in zip");
+        await UploadAsync("projects/beta/other.txt", "Beta file");
+
+        // Create an empty subdirectory inside projects/alpha
+        var mkdirRes = await client.PostAsJsonAsync(ApiRoutes.Directories, new CreateDirectoryRequest("projects/alpha/empty-dir"));
+        Assert.Equal(HttpStatusCode.OK, mkdirRes.StatusCode);
+
+        // Soft-delete removed.txt
+        var delRes = await client.DeleteAsync($"api/files/{deletedFile.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, delRes.StatusCode);
+
+        // Download folder zip for projects/alpha
+        var zipRes = await client.GetAsync($"{ApiRoutes.DirectoryDownload}?path={Uri.EscapeDataString("projects/alpha")}");
+        Assert.Equal(HttpStatusCode.OK, zipRes.StatusCode);
+        Assert.Equal("application/zip", zipRes.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("alpha.zip", zipRes.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+
+        await using var zipStream = await zipRes.Content.ReadAsStreamAsync();
+        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read);
+
+        var entryNames = archive.Entries.Select(e => e.FullName).OrderBy(n => n).ToList();
+        Assert.Contains("readme.md", entryNames);
+        Assert.Contains("sub/data.json", entryNames);
+        Assert.Contains("empty-dir/", entryNames);
+        Assert.DoesNotContain("removed.txt", entryNames);
+        Assert.DoesNotContain(entryNames, n => n.Contains("other.txt"));
+
+        using var readmeReader = new StreamReader(archive.GetEntry("readme.md")!.Open());
+        Assert.Equal("Alpha readme v2", await readmeReader.ReadToEndAsync());
+
+        // Nonexistent folder returns 404
+        var missingRes = await client.GetAsync($"{ApiRoutes.DirectoryDownload}?path={Uri.EscapeDataString("projects/does-not-exist")}");
+        Assert.Equal(HttpStatusCode.NotFound, missingRes.StatusCode);
+
+        // Requesting a file path as a directory returns 404
+        var fileAsDirRes = await client.GetAsync($"{ApiRoutes.DirectoryDownload}?path={Uri.EscapeDataString("projects/beta/other.txt")}");
+        Assert.Equal(HttpStatusCode.NotFound, fileAsDirRes.StatusCode);
     }
 }
 

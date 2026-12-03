@@ -23,7 +23,10 @@ public static class ApiRoutes
     public const string FileMeta = "api/files/meta";
     public const string FileById = "api/files/{id}";
     public const string FileContent = "api/files/{id}/content";
+    public const string FileVersions = "api/files/{id}/versions";
+    public const string FileVersionContent = "api/files/{id}/versions/{version}/content";
     public const string Directories = "api/directories";
+    public const string DirectoryDownload = "api/directories/download";
     public const string Move = "api/files/move";
     public const string Storage = "api/storage";
 
