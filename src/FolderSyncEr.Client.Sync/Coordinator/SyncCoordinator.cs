@@ -562,6 +562,40 @@ public sealed class SyncCoordinator : IDisposable
 
     private string GetSyncDatabasePath() => Path.Combine(_localFolderPath, ".foldersyncer", "sharpsync.db");
 
+    /// <summary>
+    /// Returns a snapshot of the last known sync state rows stored in the local SharpSync database.
+    /// Safe to call while disconnected or paused.
+    /// </summary>
+    public async Task<IReadOnlyList<SyncState>> GetLastKnownSyncStatesAsync(CancellationToken cancellationToken = default)
+    {
+        if (_isDisposed)
+        {
+            return Array.Empty<SyncState>();
+        }
+
+        var db = _guardedDb;
+        if (db == null)
+        {
+            return await SyncStateSnapshotReader.ReadFromFolderAsync(_localFolderPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            if (!_dbInitialized)
+            {
+                await db.InitializeAsync(cancellationToken).ConfigureAwait(false);
+                _dbInitialized = true;
+            }
+
+            var states = await db.GetAllSyncStatesAsync(cancellationToken).ConfigureAwait(false);
+            return states.ToList();
+        }
+        catch
+        {
+            return Array.Empty<SyncState>();
+        }
+    }
+
     private static bool IsReadonlyDatabaseError(Exception? ex)
     {
         while (ex != null)

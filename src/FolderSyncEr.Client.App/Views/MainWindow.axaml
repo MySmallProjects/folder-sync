@@ -61,12 +61,12 @@
 
                     <!-- Control Buttons & Account Switcher -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                        <!-- Active Account Switcher (scopes Files, Deleted, Notes) -->
+                        <!-- Active Account Switcher (scopes Explorer, Deleted, Notes) -->
                         <ComboBox ItemsSource="{Binding Accounts}"
                                   SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
                                   MinWidth="170" MaxWidth="240"
                                   VerticalAlignment="Center"
-                                  ToolTip.Tip="Active account for Files, Deleted, and Notes tabs">
+                                  ToolTip.Tip="Active account for Explorer, Deleted, and Notes tabs">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate x:DataType="vm:AccountViewModel">
                                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -205,82 +205,262 @@
                     </Grid>
                 </TabItem>
 
-                <!-- TAB 2: FILES LIST -->
-                <TabItem IsVisible="{Binding Settings.ShowFilesTab}">
+                <!-- TAB 2: EXPLORER (LOCAL TREEVIEW + INSPECTOR) -->
+                <TabItem IsVisible="{Binding Settings.ShowExplorerTab}">
                     <TabItem.Header>
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <TextBlock Text="📁" FontSize="14" VerticalAlignment="Center"/>
-                            <TextBlock Text="Files" FontSize="13" VerticalAlignment="Center"/>
+                            <TextBlock Text="🗂️" FontSize="14" VerticalAlignment="Center"/>
+                            <TextBlock Text="Explorer" FontSize="13" VerticalAlignment="Center"/>
                         </StackPanel>
                     </TabItem.Header>
-                    <Grid RowDefinitions="Auto,*" Margin="0,12,0,0" DataContext="{Binding FileList}">
-                        <!-- File list toolbar -->
-                        <Border Grid.Row="0" Background="#1F2937" CornerRadius="8" Padding="12" Margin="0,0,0,12" BorderBrush="#374151" BorderThickness="1">
-                            <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                                <!-- Search filter -->
-                                <TextBox Grid.Column="0" Text="{Binding SearchQuery, Mode=TwoWay}"
-                                         Watermark="Search files by path or name..." Margin="0,0,12,0"/>
+                    <Grid RowDefinitions="Auto,Auto,*" Margin="0,12,0,0" DataContext="{Binding Explorer}">
+                        <!-- Explorer Toolbar -->
+                        <Border Grid.Row="0" Background="#1F2937" CornerRadius="8" Padding="12" Margin="0,0,0,10" BorderBrush="#374151" BorderThickness="1">
+                            <StackPanel Spacing="8">
+                                <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+                                    <!-- Search filter -->
+                                    <TextBox Grid.Column="0" Text="{Binding SearchQuery, Mode=TwoWay}"
+                                             IsEnabled="{Binding IsTreeEnabled}"
+                                             Watermark="Search files or folders..." Margin="0,0,12,0"/>
 
-                                <!-- Status dropdown -->
-                                <ComboBox Grid.Column="1" ItemsSource="{Binding StatusFilters}"
-                                          SelectedItem="{Binding SelectedStatusFilter, Mode=TwoWay}"
-                                          Width="150" Margin="0,0,12,0"/>
+                                    <!-- Status filter dropdown -->
+                                    <ComboBox Grid.Column="1" ItemsSource="{Binding StatusFilters}"
+                                              SelectedItem="{Binding SelectedStatusFilter, Mode=TwoWay}"
+                                              IsEnabled="{Binding IsTreeEnabled}"
+                                              Width="150" Margin="0,0,12,0"
+                                              ToolTip.Tip="Filter tree items by sync status"/>
 
-                                <!-- Refresh button -->
-                                <Button Grid.Column="2" Content="Refresh"
-                                        Command="{Binding RefreshCommand}"
-                                        Background="#374151" Foreground="#F3F4F6"
-                                        Padding="14,6" Margin="0,0,12,0"/>
+                                    <!-- Show deleted checkbox (disabled & unchecked when offline/paused/disabled) -->
+                                    <Border Grid.Column="2" Background="Transparent" VerticalAlignment="Center" Margin="0,0,12,0"
+                                            ToolTip.Tip="{Binding ShowDeletedToolTip}">
+                                        <CheckBox Content="Show deleted"
+                                                  IsChecked="{Binding ShowDeleted, Mode=TwoWay}"
+                                                  IsEnabled="{Binding CanShowDeleted}"
+                                                  Foreground="#E5E7EB" FontSize="12"
+                                                  VerticalAlignment="Center"/>
+                                    </Border>
 
-                                <TextBlock Grid.Column="3" Text="{Binding SummaryText}"
-                                           Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center"/>
-                            </Grid>
+                                    <!-- Refresh button -->
+                                    <Button Grid.Column="3" Content="Refresh"
+                                            Command="{Binding RefreshCommand}"
+                                            IsEnabled="{Binding !IsLoading}"
+                                            Background="#374151" Foreground="#F3F4F6"
+                                            Padding="14,6"/>
+                                </Grid>
+
+                                <!-- Compact Summary Bar -->
+                                <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsTreeEnabled}">
+                                    <TextBlock Grid.Column="0" Text="{Binding SummaryText}"
+                                               Foreground="#9CA3AF" FontSize="11" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" Text="Refreshing..."
+                                               IsVisible="{Binding IsLoading}"
+                                               Foreground="#60A5FA" FontSize="11" FontWeight="Medium" VerticalAlignment="Center"/>
+                                </Grid>
+                            </StackPanel>
                         </Border>
 
-                        <!-- File Items List -->
-                        <Border Grid.Row="1" Background="#1F2937" CornerRadius="8" BorderBrush="#374151" BorderThickness="1">
-                            <ListBox ItemsSource="{Binding Files}" Background="Transparent">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:FileItemViewModel">
-                                        <Border BorderBrush="#374151" BorderThickness="0,0,0,1" Padding="10,8">
-                                            <Grid ColumnDefinitions="3*,2*,2*,120">
-                                                <!-- File name & path -->
-                                                <StackPanel Grid.Column="0" Spacing="2">
-                                                    <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="14" Foreground="#F9FAFB"/>
-                                                    <TextBlock Text="{Binding Path}" FontSize="11" Foreground="#9CA3AF" TextTrimming="CharacterEllipsis"/>
-                                                </StackPanel>
+                        <!-- Disconnected / Paused / Disabled Banner -->
+                        <Border Grid.Row="1" IsVisible="{Binding ShowOfflineBanner}"
+                                Background="#1E293B" BorderBrush="#F59E0B" BorderThickness="1"
+                                CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="⚠️" FontSize="13" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding OfflineBannerText}"
+                                           Foreground="#FDE68A" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
 
-                                                <!-- Local Version info -->
-                                                <StackPanel Grid.Column="1" Spacing="2">
-                                                    <TextBlock Text="LOCAL" FontSize="10" Foreground="#6B7280" FontWeight="Bold"/>
-                                                    <TextBlock Text="{Binding LocalSizeFormatted}" FontSize="12" Foreground="#E5E7EB"/>
-                                                    <TextBlock Text="{Binding LocalModifiedText}" FontSize="11" Foreground="#9CA3AF"/>
-                                                </StackPanel>
+                        <!-- TreeView + Slide-In Inspector Panel -->
+                        <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
+                            <!-- Left: Local Folder TreeView -->
+                            <Border Grid.Column="0" Background="#1F2937" CornerRadius="8" BorderBrush="#374151" BorderThickness="1">
+                                <Panel>
+                                    <!-- Disabled / Unconfigured Folder Overlay -->
+                                    <TextBlock Text="{Binding EmptyStateMessage}"
+                                               IsVisible="{Binding !IsTreeEnabled}"
+                                               Foreground="#9CA3AF" FontSize="13" TextWrapping="Wrap" TextAlignment="Center"
+                                               Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
 
-                                                <!-- Server Version info -->
-                                                <StackPanel Grid.Column="2" Spacing="2">
-                                                    <TextBlock Text="SERVER" FontSize="10" Foreground="#6B7280" FontWeight="Bold"/>
-                                                    <TextBlock Text="{Binding ServerVersion}" FontSize="12" FontWeight="Medium" Foreground="#E5E7EB"/>
-                                                    <TextBlock Text="{Binding ServerModifiedText}" FontSize="11" Foreground="#9CA3AF"/>
-                                                </StackPanel>
+                                    <!-- Empty Folder / No Filter Match Overlay -->
+                                    <TextBlock Text="{Binding EmptyStateMessage}"
+                                               IsVisible="{Binding IsEmpty}"
+                                               Foreground="#9CA3AF" FontSize="13" TextWrapping="Wrap" TextAlignment="Center"
+                                               Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
 
-                                                <!-- Sync Status Badge -->
-                                                <Border Grid.Column="3" CornerRadius="12" Padding="8,4"
+                                    <TreeView ItemsSource="{Binding RootItems}"
+                                              SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
+                                              IsEnabled="{Binding IsTreeEnabled}"
+                                              Background="Transparent"
+                                              Padding="6">
+                                        <TreeView.Styles>
+                                            <Style Selector="TreeViewItem" x:DataType="vm:ExplorerItemViewModel">
+                                                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                                            </Style>
+                                        </TreeView.Styles>
+                                        <TreeView.ItemTemplate>
+                                            <TreeDataTemplate DataType="vm:ExplorerItemViewModel" ItemsSource="{Binding Children}">
+                                                <Grid ColumnDefinitions="*,Auto" Margin="0,2" HorizontalAlignment="Stretch">
+                                                    <!-- Left: Icon + Name (strikethrough when deleted) -->
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Icon}" FontSize="14" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontSize="13"
+                                                                   Foreground="{Binding NameBrush}"
+                                                                   TextDecorations="{Binding NameTextDecorations}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+
+                                                    <!-- Right: Version badge + Sync Status badge -->
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,4,0">
+                                                        <!-- Version Badge (files only, e.g. v1) -->
+                                                        <Border IsVisible="{Binding HasVersionBadge}"
+                                                                CornerRadius="10" Padding="7,2"
+                                                                Background="#111827" BorderBrush="#4B5563" BorderThickness="1"
+                                                                VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding VersionText}"
+                                                                       FontSize="10" FontWeight="SemiBold" Foreground="#D1D5DB"/>
+                                                        </Border>
+
+                                                        <!-- Sync Status Badge (files + rolled-up folders) -->
+                                                        <Border IsVisible="{Binding HasSyncStatusBadge}"
+                                                                CornerRadius="10" Padding="8,2"
+                                                                Background="#111827" BorderBrush="{Binding StatusBrush}" BorderThickness="1"
+                                                                VerticalAlignment="Center"
+                                                                ToolTip.Tip="{Binding StatusToolTip}">
+                                                            <TextBlock Text="{Binding SyncStatus}"
+                                                                       FontSize="10" FontWeight="SemiBold"
+                                                                       Foreground="{Binding StatusBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </TreeDataTemplate>
+                                        </TreeView.ItemTemplate>
+                                    </TreeView>
+                                </Panel>
+                            </Border>
+
+                            <!-- Right: Slide-In Inspector Panel -->
+                            <Border Grid.Column="1"
+                                    IsVisible="{Binding IsInspectorOpen}"
+                                    Width="320" Margin="12,0,0,0"
+                                    Background="#1F2937" CornerRadius="8" BorderBrush="#374151" BorderThickness="1"
+                                    Padding="14">
+                                <Grid RowDefinitions="Auto,*">
+                                    <!-- Inspector Header -->
+                                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                                                    DataContext="{Binding SelectedItem}">
+                                            <TextBlock Text="{Binding Icon}" FontSize="16" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Bold"
+                                                       Foreground="{Binding NameBrush}"
+                                                       TextDecorations="{Binding NameTextDecorations}"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="✕"
+                                                Command="{Binding CloseInspectorCommand}"
+                                                Background="Transparent" Foreground="#9CA3AF" FontSize="13"
+                                                Padding="6,2" VerticalAlignment="Center"
+                                                ToolTip.Tip="Close inspector"/>
+                                    </Grid>
+
+                                    <!-- Inspector Body -->
+                                    <ScrollViewer Grid.Row="1" DataContext="{Binding SelectedItem}">
+                                        <StackPanel Spacing="12">
+                                            <!-- Sync Status Pill -->
+                                            <StackPanel Spacing="4" IsVisible="{Binding HasSyncStatusBadge}">
+                                                <TextBlock Text="SYNC STATUS" FontSize="10" FontWeight="Bold" Foreground="#6B7280"/>
+                                                <Border CornerRadius="10" Padding="10,4"
                                                         Background="#111827" BorderBrush="{Binding StatusBrush}" BorderThickness="1"
-                                                        HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Status}" FontSize="11" FontWeight="SemiBold"
+                                                        HorizontalAlignment="Left">
+                                                    <TextBlock Text="{Binding SyncStatus}" FontSize="12" FontWeight="SemiBold"
                                                                Foreground="{Binding StatusBrush}"/>
                                                 </Border>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </Border>
+                                                <TextBlock Text="{Binding StatusToolTip}" FontSize="11" Foreground="#9CA3AF" TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <!-- Error Message (if any) -->
+                                            <Border IsVisible="{Binding HasErrorMessage}"
+                                                    Background="#450A0A" BorderBrush="#EF4444" BorderThickness="1"
+                                                    CornerRadius="6" Padding="8">
+                                                <TextBlock Text="{Binding ErrorMessage}" FontSize="11" Foreground="#FCA5A5" TextWrapping="Wrap"/>
+                                            </Border>
+
+                                            <!-- General Metadata -->
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="RELATIVE PATH" FontSize="10" FontWeight="Bold" Foreground="#6B7280"/>
+                                                <TextBlock Text="{Binding RelativePath}" FontSize="12" Foreground="#E5E7EB" TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="TYPE" FontSize="10" FontWeight="Bold" Foreground="#6B7280"/>
+                                                <TextBlock Text="{Binding TypeLabel}" FontSize="12" Foreground="#E5E7EB"/>
+                                            </StackPanel>
+
+                                            <!-- Folder Summary (folders only) -->
+                                            <StackPanel Spacing="4" IsVisible="{Binding IsDirectory}">
+                                                <TextBlock Text="FOLDER CONTENTS" FontSize="10" FontWeight="Bold" Foreground="#6B7280"/>
+                                                <TextBlock Text="{Binding FolderContentsSummary}" FontSize="12" Foreground="#E5E7EB" TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <!-- Local Info (files) -->
+                                            <Border Background="#111827" CornerRadius="6" Padding="10" BorderBrush="#374151" BorderThickness="1"
+                                                    IsVisible="{Binding !IsDirectory}">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="LOCAL FILE" FontSize="10" FontWeight="Bold" Foreground="#60A5FA"/>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Size:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding LocalSizeFormatted}" FontSize="11" Foreground="#E5E7EB"/>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Modified:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding LocalModifiedText}" FontSize="11" Foreground="#E5E7EB" TextWrapping="Wrap"/>
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- Server Info (files) -->
+                                            <Border Background="#111827" CornerRadius="6" Padding="10" BorderBrush="#374151" BorderThickness="1"
+                                                    IsVisible="{Binding !IsDirectory}">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="SERVER STATE" FontSize="10" FontWeight="Bold" Foreground="#A78BFA"/>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Version:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ServerVersionText}" FontSize="11" Foreground="#E5E7EB"/>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Size:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ServerSizeFormatted}" FontSize="11" Foreground="#E5E7EB"/>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Modified:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ServerModifiedText}" FontSize="11" Foreground="#E5E7EB" TextWrapping="Wrap"/>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Uploaded:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding UploadedAtText}" FontSize="11" Foreground="#E5E7EB" TextWrapping="Wrap"/>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="Device:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding UploadedByDeviceText}" FontSize="11" Foreground="#E5E7EB" TextWrapping="Wrap"/>
+                                                    </Grid>
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="SHA-256:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Text="{Binding ServerSha256Text}" FontSize="10" Foreground="#D1D5DB" TextWrapping="Wrap"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Grid>
+                            </Border>
+                        </Grid>
                     </Grid>
                 </TabItem>
 
-                <!-- TAB 2: DELETED FILES (TRASH) -->
+                <!-- TAB 3: DELETED FILES (TRASH) -->
                 <TabItem IsVisible="{Binding Settings.ShowDeletedTab}">
                     <TabItem.Header>
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -561,8 +741,8 @@
                                     <TextBlock Text="Tabs" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
                                     <TextBlock Text="Choose which tabs are displayed in the navigation bar:" FontSize="12" Foreground="#9CA3AF"/>
 
-                                    <CheckBox Content="Show Files tab (📁 Files)"
-                                              IsChecked="{Binding ShowFilesTab, Mode=TwoWay}"/>
+                                    <CheckBox Content="Show Explorer tab (🗂️ Explorer)"
+                                              IsChecked="{Binding ShowExplorerTab, Mode=TwoWay}"/>
 
                                     <CheckBox Content="Show Deleted tab (🗑️ Deleted)"
                                               IsChecked="{Binding ShowDeletedTab, Mode=TwoWay}"/>

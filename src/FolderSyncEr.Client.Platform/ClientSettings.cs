@@ -121,7 +121,7 @@ public class ClientSettings
     public bool CloseToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = false;
     public bool StartOnSystemStartup { get; set; } = false;
-    public bool ShowFilesTab { get; set; } = true;
+    public bool ShowExplorerTab { get; set; } = true;
     public bool ShowDeletedTab { get; set; } = true;
     public bool ShowServerLogsTab { get; set; } = true;
     public bool ShowNotesTab { get; set; } = true;

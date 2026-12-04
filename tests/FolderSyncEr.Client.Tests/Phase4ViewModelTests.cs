@@ -170,62 +170,6 @@ public class Phase4ViewModelTests
     }
 
     [Fact]
-    public async Task FileListViewModel_MergesLocalAndRemote_AndComputesStatusCorrectly()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), "FolderSyncEr_UI_Test_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-
-        try
-        {
-            var syncTime = DateTime.UtcNow.AddMinutes(-5);
-
-            // 1. In-sync file
-            var file1 = Path.Combine(tempDir, "synced.txt");
-            await File.WriteAllTextAsync(file1, "Hello World");
-            File.SetLastWriteTimeUtc(file1, syncTime);
-            var file1Len = new FileInfo(file1).Length;
-
-            // 2. Local only file
-            var file2 = Path.Combine(tempDir, "local_only.txt");
-            await File.WriteAllTextAsync(file2, "Local only content");
-
-            var api = new FakeFileSyncApi();
-            // Add file1 to remote matching size & mtime
-            api.MockFiles.Add(new FileDto("id1", "synced.txt", false, file1Len, "sha1", 1, syncTime, DateTime.UtcNow, "dev1", false, 1));
-            // Add remote-only file
-            api.MockFiles.Add(new FileDto("id3", "remote_only.txt", false, 1234, "sha3", 1, DateTime.UtcNow, DateTime.UtcNow, "dev2", false, 2));
-
-            var vm = new FileListViewModel(api, () => tempDir);
-            await vm.RefreshAsync();
-
-            Assert.Equal(3, vm.Files.Count);
-
-            var syncedItem = vm.Files.First(f => f.Path == "synced.txt");
-            Assert.Equal("In sync", syncedItem.Status);
-
-            var localOnlyItem = vm.Files.First(f => f.Path == "local_only.txt");
-            Assert.Equal("Local newer", localOnlyItem.Status);
-
-            var remoteOnlyItem = vm.Files.First(f => f.Path == "remote_only.txt");
-            Assert.Equal("Server newer", remoteOnlyItem.Status);
-
-            // Test filtering
-            vm.SelectedStatusFilter = "In sync";
-            Assert.Single(vm.Files);
-            Assert.Equal("synced.txt", vm.Files[0].Path);
-
-            vm.SelectedStatusFilter = "All";
-            vm.SearchQuery = "remote";
-            Assert.Single(vm.Files);
-            Assert.Equal("remote_only.txt", vm.Files[0].Path);
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [Fact]
     public async Task LogsViewModel_LoadsAndFiltersLogs()
     {
         var api = new FakeFileSyncApi();
@@ -771,16 +715,16 @@ public class Phase4ViewModelTests
 
             await folderVm.SaveAndSetFolderPathAsync(tempSyncFolder);
             loginVm.IsLoggedIn = true;
-            await mainVm.FileList.RefreshCommand.ExecuteAsync(null);
+            await mainVm.Explorer.RefreshCommand.ExecuteAsync(null);
 
-            Assert.True(mainVm.FileList.AreAllFilesInSync);
+            Assert.True(mainVm.Explorer.AreAllFilesInSync);
             Assert.Equal(TrayIconState.Synced, mainVm.CurrentTrayIconState);
 
             // 4. Local-only unsynced file added -> TrayIconState.Active
             await File.WriteAllTextAsync(Path.Combine(tempSyncFolder, "unsynced.txt"), "new content");
-            await mainVm.FileList.RefreshCommand.ExecuteAsync(null);
+            await mainVm.Explorer.RefreshCommand.ExecuteAsync(null);
 
-            Assert.False(mainVm.FileList.AreAllFilesInSync);
+            Assert.False(mainVm.Explorer.AreAllFilesInSync);
             Assert.Equal(TrayIconState.Active, mainVm.CurrentTrayIconState);
 
             // 5. Connection lost -> TrayIconState.Disconnected
@@ -874,44 +818,6 @@ public class Phase4ViewModelTests
         Assert.Equal("5min ago", mainVm.LastSyncText);
         Assert.Contains("5min ago", mainVm.LastSyncToolTip);
         Assert.Contains(syncTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"), mainVm.LastSyncToolTip);
-    }
-
-    [Fact]
-    public async Task FileListViewModel_OrdersFilesByLocalDateDescending()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), "FolderSyncEr_OrderTest_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-
-        try
-        {
-            var now = DateTime.UtcNow;
-            var oldFile = Path.Combine(tempDir, "old.txt");
-            var midFile = Path.Combine(tempDir, "mid.txt");
-            var newFile = Path.Combine(tempDir, "new.txt");
-
-            await File.WriteAllTextAsync(oldFile, "old");
-            File.SetLastWriteTimeUtc(oldFile, now.AddHours(-3));
-
-            await File.WriteAllTextAsync(midFile, "mid");
-            File.SetLastWriteTimeUtc(midFile, now.AddHours(-1));
-
-            await File.WriteAllTextAsync(newFile, "new");
-            File.SetLastWriteTimeUtc(newFile, now);
-
-            var api = new FakeFileSyncApi();
-            var vm = new FileListViewModel(api, () => tempDir);
-            await vm.RefreshAsync();
-
-            Assert.Equal(3, vm.Files.Count);
-            Assert.Equal("new.txt", vm.Files[0].Path);
-            Assert.Equal("mid.txt", vm.Files[1].Path);
-            Assert.Equal("old.txt", vm.Files[2].Path);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
-        }
     }
 
     [Fact]
@@ -1172,18 +1078,15 @@ public class Phase4ViewModelTests
         using var mainVm = new MainWindowViewModel(store, api, connVm, loginVm, folderVm);
 
         loginVm.IsLoggedIn = true;
-        mainVm.FileList.Files.Add(new FileItemViewModel { Path = "doc.txt", FileName = "doc.txt", Status = "In sync" });
         await mainVm.DeletedFiles.RefreshAsync();
         await mainVm.Logs.RefreshAsync();
 
-        Assert.NotEmpty(mainVm.FileList.Files);
         Assert.NotEmpty(mainVm.DeletedFiles.Items);
         Assert.NotEmpty(mainVm.Logs.Logs);
 
         await loginVm.LogoutCommand.ExecuteAsync(null);
 
         Assert.False(loginVm.IsLoggedIn);
-        Assert.Empty(mainVm.FileList.Files);
         Assert.Empty(mainVm.DeletedFiles.Items);
         Assert.Empty(mainVm.Logs.Logs);
     }
@@ -1224,7 +1127,7 @@ public class Phase4ViewModelTests
             vm.IsInitialized = true;
 
             Assert.False(string.IsNullOrWhiteSpace(vm.ExecutablePath));
-            Assert.True(vm.ShowFilesTab);
+            Assert.True(vm.ShowExplorerTab);
             Assert.True(vm.ShowDeletedTab);
             Assert.True(vm.ShowServerLogsTab);
 
@@ -1234,7 +1137,7 @@ public class Phase4ViewModelTests
             await vm.PersistCurrentSettingsAsync();
 
             var saved = await settingsMgr.LoadSettingsAsync();
-            Assert.True(saved.ShowFilesTab);
+            Assert.True(saved.ShowExplorerTab);
             Assert.False(saved.ShowDeletedTab);
             Assert.False(saved.ShowServerLogsTab);
         }

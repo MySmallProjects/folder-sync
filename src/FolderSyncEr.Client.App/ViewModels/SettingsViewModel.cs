@@ -71,7 +71,7 @@ public partial class SettingsViewModel : ViewModelBase
     public bool IsAutoStartSupported => _autoStartService.IsSupported;
 
     [ObservableProperty]
-    private bool _showFilesTab = true;
+    private bool _showExplorerTab = true;
 
     [ObservableProperty]
     private bool _showDeletedTab = true;
@@ -82,7 +82,7 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private bool _showNotesTab = true;
 
-    partial void OnShowFilesTabChanged(bool value)
+    partial void OnShowExplorerTabChanged(bool value)
     {
         if (IsInitialized) _ = PersistCurrentSettingsAsync();
     }
@@ -427,7 +427,7 @@ public partial class SettingsViewModel : ViewModelBase
             settings.CloseToTray = CloseToTray;
             settings.StartMinimized = StartMinimized;
             settings.StartOnSystemStartup = StartOnSystemStartup;
-            settings.ShowFilesTab = ShowFilesTab;
+            settings.ShowExplorerTab = ShowExplorerTab;
             settings.ShowDeletedTab = ShowDeletedTab;
             settings.ShowServerLogsTab = ShowServerLogsTab;
             settings.ShowNotesTab = ShowNotesTab;
