@@ -30,6 +30,14 @@ public record TrashActionResult<T>(
     string? ErrorMessage
 );
 
+/// <summary>Outcome of a snapshot API call.</summary>
+public record SnapshotActionResult<T>(
+    bool IsSuccess,
+    bool IsNotFound,
+    T? Value,
+    string? ErrorMessage
+);
+
 public interface IFileSyncApi
 {
     string ServerUrl { get; set; }
@@ -51,6 +59,8 @@ public interface IFileSyncApi
 
     Task<FileDto?> GetFileMetaByPathAsync(string path, CancellationToken ct = default);
     Task<FileDto?> GetFileMetaByIdAsync(string id, CancellationToken ct = default);
+    Task<IReadOnlyList<FileVersionDto>> GetFileVersionsAsync(string id, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<FileVersionDto>>(Array.Empty<FileVersionDto>());
     Task<Stream> DownloadFileStreamAsync(string id, (long from, long? to)? range = null, CancellationToken ct = default);
 
     Task<UploadResult> UploadFileStreamAsync(
@@ -74,6 +84,26 @@ public interface IFileSyncApi
     Task<TrashActionResult<RestoreResponse>> RestoreDeletedItemAsync(string id, string? targetPath = null, CancellationToken ct = default);
     Task<TrashActionResult<PurgeResponse>> PurgeDeletedItemAsync(string id, CancellationToken ct = default);
     Task<PurgeResponse> EmptyTrashAsync(CancellationToken ct = default);
+
+    // Hierarchical folder snapshots
+    Task<IReadOnlyList<SnapshotFolderDto>> ListSnapshotFoldersAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<SnapshotFolderDto>>(Array.Empty<SnapshotFolderDto>());
+    Task<IReadOnlyList<SnapshotDto>> ListFolderSnapshotsAsync(string folderPath, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<SnapshotDto>>(Array.Empty<SnapshotDto>());
+    Task<SnapshotActionResult<SnapshotDto>> CreateSnapshotAsync(string folderPath, string name, CancellationToken ct = default)
+        => Task.FromResult(new SnapshotActionResult<SnapshotDto>(false, false, null, "Not implemented."));
+    Task<SnapshotActionResult<SnapshotDto>> RenameSnapshotAsync(string snapshotId, string newName, CancellationToken ct = default)
+        => Task.FromResult(new SnapshotActionResult<SnapshotDto>(false, false, null, "Not implemented."));
+    Task<SnapshotActionResult<SnapshotRestorePreviewDto>> GetSnapshotRestorePreviewAsync(string snapshotId, CancellationToken ct = default)
+        => Task.FromResult(new SnapshotActionResult<SnapshotRestorePreviewDto>(false, false, null, "Not implemented."));
+    Task<SnapshotActionResult<SnapshotRestoreResultDto>> RestoreSnapshotAsync(string snapshotId, CancellationToken ct = default)
+        => Task.FromResult(new SnapshotActionResult<SnapshotRestoreResultDto>(false, false, null, "Not implemented."));
+    Task<SnapshotActionResult<DeleteSnapshotsResultDto>> DeleteSnapshotAsync(string snapshotId, CancellationToken ct = default)
+        => Task.FromResult(new SnapshotActionResult<DeleteSnapshotsResultDto>(false, false, null, "Not implemented."));
+    Task<SnapshotActionResult<DeleteSnapshotsResultDto>> DeleteAllSnapshotsAsync(string folderPath, CancellationToken ct = default)
+        => Task.FromResult(new SnapshotActionResult<DeleteSnapshotsResultDto>(false, false, null, "Not implemented."));
+    Task<Stream> ExportSnapshotZipAsync(string snapshotId, CancellationToken ct = default)
+        => throw new NotSupportedException("Snapshot export not implemented.");
     Task<PagedResult<ActivityLogDto>> GetLogsAsync(
         int page = 1,
         int pageSize = 50,

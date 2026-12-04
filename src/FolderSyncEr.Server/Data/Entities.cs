@@ -29,6 +29,8 @@ public class User
     public bool IsDeleted { get; set; }
 
     public DateTime? DeletedUtc { get; set; }
+
+    public long? QuotaBytes { get; set; }
 }
 
 [Table("Devices")]
@@ -195,5 +197,85 @@ public class UserCounter
     public int UserId { get; set; }
 
     public long LastChangeSeq { get; set; }
+}
+
+[Table("FolderSnapshots")]
+public class FolderSnapshot
+{
+    [Key]
+    [MaxLength(64)]
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public int UserId { get; set; }
+
+    [Required]
+    [MaxLength(1024)]
+    public string FolderPath { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(1024)]
+    public string FolderPathKey { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(100)]
+    public string Name { get; set; } = string.Empty;
+
+    public int SequenceNumber { get; set; }
+
+    public int FileCount { get; set; }
+
+    public int DirectoryCount { get; set; }
+
+    public long LogicalSizeBytes { get; set; }
+
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+
+    [MaxLength(64)]
+    public string? CreatedByDeviceId { get; set; }
+
+    [MaxLength(100)]
+    public string? CreatedByDeviceName { get; set; }
+
+    public List<FolderSnapshotEntry> Entries { get; set; } = new();
+}
+
+[Table("FolderSnapshotEntries")]
+public class FolderSnapshotEntry
+{
+    [Key]
+    public long Id { get; set; }
+
+    [Required]
+    [MaxLength(64)]
+    public string SnapshotId { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(1024)]
+    public string RelativePath { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(1024)]
+    public string PathKey { get; set; } = string.Empty;
+
+    public bool IsDirectory { get; set; }
+
+    [MaxLength(64)]
+    public string? FileId { get; set; }
+
+    public int? FileVersionId { get; set; }
+
+    public long Version { get; set; }
+
+    [MaxLength(1024)]
+    public string? BlobRelativePath { get; set; }
+
+    [MaxLength(64)]
+    public string? Sha256 { get; set; }
+
+    public long Size { get; set; }
+
+    public DateTime LastModifiedUtc { get; set; }
+
+    public FolderSnapshot? Snapshot { get; set; }
 }
 

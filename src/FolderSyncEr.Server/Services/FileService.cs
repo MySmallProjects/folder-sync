@@ -8,26 +8,13 @@ namespace FolderSyncEr.Server.Services;
 
 public class FileService : IFileService
 {
-    // Serialize DB write operations per user so parallel client uploads/mkdirs (maxParallelism > 1)
-    // do not race on UserCounters (UNIQUE UserId) or Files (UNIQUE UserId+PathKey) in SQLite.
-    private static readonly ConcurrentDictionary<int, SemaphoreSlim> _userWriteLocks = new();
-
     private readonly ServerDbContext _db;
     private readonly IBlobStorageService _blobStorage;
     private readonly IConfiguration _config;
     private readonly ILogger<FileService> _logger;
 
-    private static async Task<IDisposable> AcquireUserWriteLockAsync(int userId, CancellationToken cancellationToken)
-    {
-        var sem = _userWriteLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
-        await sem.WaitAsync(cancellationToken);
-        return new SemaphoreReleaser(sem);
-    }
-
-    private sealed class SemaphoreReleaser(SemaphoreSlim semaphore) : IDisposable
-    {
-        public void Dispose() => semaphore.Release();
-    }
+    private static Task<IDisposable> AcquireUserWriteLockAsync(int userId, CancellationToken cancellationToken) =>
+        UserWriteLock.AcquireAsync(userId, cancellationToken);
 
     public FileService(
         ServerDbContext db,
@@ -265,7 +252,7 @@ public class FileService : IFileService
         };
         _db.FileVersions.Add(versionRecord);
 
-        // Prune older versions keeping last 5
+        // Prune older versions keeping last N, skipping any versions pinned by folder snapshots
         var retentionCount = _config.GetValue<int>("Storage:VersionRetentionCount", 5);
         var oldVersions = await _db.FileVersions
             .Where(v => v.FileId == fileId)
@@ -273,10 +260,22 @@ public class FileService : IFileService
             .Skip(retentionCount)
             .ToListAsync(cancellationToken);
 
-        foreach (var oldVer in oldVersions)
+        if (oldVersions.Count > 0)
         {
-            _db.FileVersions.Remove(oldVer);
-            await _blobStorage.DeleteBlobAsync(oldVer.BlobRelativePath, cancellationToken);
+            var oldIds = oldVersions.Select(v => v.Id).ToList();
+            var pinnedIds = (await _db.FolderSnapshotEntries.AsNoTracking()
+                .Where(e => e.FileVersionId != null && oldIds.Contains(e.FileVersionId.Value))
+                .Select(e => e.FileVersionId!.Value)
+                .Distinct()
+                .ToListAsync(cancellationToken))
+                .ToHashSet();
+
+            foreach (var oldVer in oldVersions)
+            {
+                if (pinnedIds.Contains(oldVer.Id)) continue;
+                _db.FileVersions.Remove(oldVer);
+                await _blobStorage.DeleteBlobAsync(oldVer.BlobRelativePath, cancellationToken);
+            }
         }
 
         // Activity log
@@ -532,6 +531,37 @@ public class FileService : IFileService
             desc.ChangeSeq = await IncrementUserCounterAsync(userId, cancellationToken);
         }
 
+        // If a top-level folder was renamed to another top-level name, keep its snapshots linked to the new name
+        if (file.IsDirectory && !normalizedFrom.Contains('/') && !normalizedTo.Contains('/'))
+        {
+            var folderSnapshots = await _db.FolderSnapshots
+                .Include(s => s.Entries)
+                .Where(s => s.UserId == userId && s.FolderPathKey == fromKey)
+                .ToListAsync(cancellationToken);
+
+            foreach (var snap in folderSnapshots)
+            {
+                var oldSnapFolder = snap.FolderPath;
+                snap.FolderPath = normalizedTo;
+                snap.FolderPathKey = toKey;
+
+                foreach (var entry in snap.Entries)
+                {
+                    if (entry.RelativePath.StartsWith(oldSnapFolder + "/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var suffix = entry.RelativePath[oldSnapFolder.Length..];
+                        entry.RelativePath = normalizedTo + suffix;
+                        entry.PathKey = PathRules.ToLookupKey(entry.RelativePath);
+                    }
+                    else if (string.Equals(entry.PathKey, fromKey, StringComparison.Ordinal))
+                    {
+                        entry.RelativePath = normalizedTo;
+                        entry.PathKey = toKey;
+                    }
+                }
+            }
+        }
+
         _db.ActivityLogs.Add(new ActivityLog
         {
             TimestampUtc = DateTime.UtcNow,
@@ -565,19 +595,33 @@ public class FileService : IFileService
     public async Task<StorageInfoDto> GetStorageInfoAsync(int userId, CancellationToken cancellationToken)
     {
         var space = await _blobStorage.GetSpaceInfoAsync(cancellationToken);
-        var quota = _config.GetValue<long?>("Storage:UserQuotaBytes", null);
+        var breakdown = await StorageUsageCalculator.CalculateAsync(_db, _config, userId, cancellationToken);
+        var quota = breakdown.EffectiveQuotaBytes;
 
         if (space != null)
         {
-            return new StorageInfoDto(space.TotalBytes, space.UsedBytes, quota);
+            return new StorageInfoDto(
+                space.TotalBytes,
+                space.UsedBytes,
+                quota,
+                breakdown.ActiveUsedSpace,
+                breakdown.SnapshotsUsedSpace,
+                breakdown.OtherUsedSpace,
+                breakdown.TrashUsedSpace,
+                breakdown.VersionHistoryUsedSpace);
         }
 
         // Unbounded backends (e.g. S3) do not have a fixed drive size; fall back to DB-tracked usage
-        var usedBytes = await _db.FileVersions
-            .AsNoTracking()
-            .SumAsync(v => (long?)v.Size, cancellationToken) ?? 0L;
-        var totalBytes = quota ?? Math.Max(usedBytes, 1_000_000_000_000L);
-        return new StorageInfoDto(totalBytes, usedBytes, quota);
+        var totalBytes = quota ?? Math.Max(breakdown.TotalUsedSpace, 1_000_000_000_000L);
+        return new StorageInfoDto(
+            totalBytes,
+            breakdown.TotalUsedSpace,
+            quota,
+            breakdown.ActiveUsedSpace,
+            breakdown.SnapshotsUsedSpace,
+            breakdown.OtherUsedSpace,
+            breakdown.TrashUsedSpace,
+            breakdown.VersionHistoryUsedSpace);
     }
 
     private async Task<long> IncrementUserCounterAsync(int userId, CancellationToken cancellationToken)

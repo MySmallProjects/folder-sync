@@ -76,6 +76,9 @@ public partial class ExplorerItemViewModel : ViewModelBase
     public string ServerVersionText => ServerVersion.HasValue ? $"v{ServerVersion.Value}" : "—";
     public string ServerSha256Text => !string.IsNullOrWhiteSpace(ServerSha256) ? ServerSha256 : "—";
     public string UploadedByDeviceText => !string.IsNullOrWhiteSpace(UploadedByDeviceId) ? UploadedByDeviceId : "—";
+
+    [ObservableProperty]
+    private string _serverHistorySizeText = "—";
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(ErrorMessage);
     public bool HasFolderStatusBreakdown => IsDirectory && !string.IsNullOrWhiteSpace(FolderStatusBreakdown);
     public string FolderContentsSummary => $"{FolderFileCount} {(FolderFileCount == 1 ? "file" : "files")}, {FolderSubfolderCount} {(FolderSubfolderCount == 1 ? "folder" : "folders")} ({FormatBytes(FolderTotalSize)})";

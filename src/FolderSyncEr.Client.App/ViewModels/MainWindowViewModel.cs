@@ -64,6 +64,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public BackoffRetryPolicy BackoffPolicy => SelectedAccount?.BackoffPolicy ?? _fallbackBackoffPolicy;
 
     public ExplorerViewModel Explorer { get; }
+    public SnapshotsViewModel Snapshots { get; }
     public ActivitiesViewModel Activities { get; }
     public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
@@ -75,13 +76,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private int _selectedTabIndex;
 
-    // Tab order in MainWindow.axaml: Activities | Explorer | Server Logs | Settings | Accounts | Notes
+    // Tab order in MainWindow.axaml: Activities | Explorer | Server Logs | Settings | Accounts | Notes | Snapshots
     public const int ActivitiesTabIndex = 0;
     public const int ExplorerTabIndex = 1;
     public const int LogsTabIndex = 2;
     public const int SettingsTabIndex = 3;
     public const int AccountTabIndex = 4;
     public const int NotesTabIndex = 5;
+    public const int SnapshotsTabIndex = 6;
 
     partial void OnSelectedAccountChanged(AccountViewModel? value)
     {
@@ -94,8 +96,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (!_isInitializing)
         {
             Explorer.ResetForAccountSwitch();
+            Snapshots.ResetForAccountSwitch();
             _ = PersistAccountsToSettingsAsync();
             _ = RefreshSelectedAccountViewsAsync();
+            if (value?.Login.IsLoggedIn == true && value.Connection.IsConnected)
+            {
+                _ = value.RefreshStorageQuotaAsync();
+            }
+            if (SelectedTabIndex == SnapshotsTabIndex)
+            {
+                _ = Snapshots.RefreshAsync();
+            }
         }
 
         RefreshAggregateStatus();
@@ -118,10 +129,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         else if (value == AccountTabIndex && SelectedAccount?.Login.IsLoggedIn == true)
         {
             _ = SelectedAccount.Login.RefreshDevicesAsync();
+            _ = SelectedAccount.RefreshStorageQuotaAsync();
         }
         else if (value == NotesTabIndex)
         {
             _ = Notes.RefreshFromDiskAsync();
+        }
+        else if (value == SnapshotsTabIndex)
+        {
+            _ = Snapshots.RefreshAsync();
         }
     }
 
@@ -349,6 +365,30 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 AccountLabel: acct.DisplayName);
         });
 
+        Snapshots = new SnapshotsViewModel(() =>
+        {
+            var acct = SelectedAccount;
+            if (acct == null) return null;
+            var isConnected = acct.Connection.IsConnected && !acct.IsServerUnreachable;
+            var isSynced = acct.AreAllFilesInSync || (Explorer.AreAllFilesInSync && acct.LastSuccessfulSyncUtc != null);
+            return new SnapshotAccountContext(
+                Api: acct.Api,
+                IsEnabled: acct.IsEnabled,
+                IsConnected: isConnected,
+                IsLoggedIn: acct.Login.IsLoggedIn,
+                IsSyncedWithServer: isSynced,
+                IsSynchronizing: acct.IsSynchronizing,
+                RequestSyncAsync: async () =>
+                {
+                    await acct.SyncNowAsync();
+                    await Explorer.RefreshAsync();
+                },
+                RefreshStorageQuotaAsync: () => acct.RefreshStorageQuotaAsync(),
+                ActivityService: ActivityService,
+                AccountId: acct.Id,
+                AccountLabel: acct.DisplayName);
+        });
+
         Logs = new LogsViewModel(
             () => Accounts.Select(a => new ServerLogSource(
                 a.Id,
@@ -465,6 +505,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 {
                     SelectedAccount.AreAllFilesInSync = Explorer.AreAllFilesInSync;
                 }
+                Snapshots.UpdateAvailabilityFromContext();
                 OnPropertyChanged(nameof(CurrentTrayIconState));
             }
         };
@@ -657,6 +698,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     private void RefreshAggregateStatus()
     {
+        Snapshots?.UpdateAvailabilityFromContext();
         var enabled = Accounts.Where(a => a.IsEnabled).ToList();
         var anySyncing = enabled.Any(a => a.IsSynchronizing);
         IsSynchronizing = anySyncing;

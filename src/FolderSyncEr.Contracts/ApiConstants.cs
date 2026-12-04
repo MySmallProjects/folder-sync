@@ -35,6 +35,14 @@ public static class ApiRoutes
     public const string TrashItem = "api/trash/{id}";
     public const string TrashRestore = "api/trash/{id}/restore";
 
+    // Hierarchical folder snapshots
+    public const string Snapshots = "api/snapshots";
+    public const string SnapshotFolders = "api/snapshots/folders";
+    public const string SnapshotById = "api/snapshots/{id}";
+    public const string SnapshotRestorePreview = "api/snapshots/{id}/restore-preview";
+    public const string SnapshotRestore = "api/snapshots/{id}/restore";
+    public const string SnapshotExport = "api/snapshots/{id}/export";
+
     public const string Logs = "api/logs";
     public const string ClientLogs = "api/logs/client";
 
@@ -42,6 +50,8 @@ public static class ApiRoutes
     public const string DeviceById = "api/devices/{id}";
 
     public const string Users = "api/users";
+    public const string UserQuota = "api/users/{id}/quota";
+    public const string UserStorage = "api/users/{id}/storage";
 
     public const string Settings = "api/settings";
 }

@@ -16,6 +16,8 @@ public class ServerDbContext : DbContext
     public DbSet<ActivityLog> ActivityLogs => Set<ActivityLog>();
     public DbSet<ApiSetting> ApiSettings => Set<ApiSetting>();
     public DbSet<UserCounter> UserCounters => Set<UserCounter>();
+    public DbSet<FolderSnapshot> FolderSnapshots => Set<FolderSnapshot>();
+    public DbSet<FolderSnapshotEntry> FolderSnapshotEntries => Set<FolderSnapshotEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -53,6 +55,21 @@ public class ServerDbContext : DbContext
         modelBuilder.Entity<ActivityLog>(entity =>
         {
             entity.HasIndex(l => new { l.UserId, l.TimestampUtc });
+        });
+
+        modelBuilder.Entity<FolderSnapshot>(entity =>
+        {
+            entity.HasIndex(s => new { s.UserId, s.FolderPathKey, s.SequenceNumber }).IsUnique();
+            entity.HasMany(s => s.Entries)
+                .WithOne(e => e.Snapshot)
+                .HasForeignKey(e => e.SnapshotId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FolderSnapshotEntry>(entity =>
+        {
+            entity.HasIndex(e => e.SnapshotId);
+            entity.HasIndex(e => e.FileVersionId);
         });
     }
 }

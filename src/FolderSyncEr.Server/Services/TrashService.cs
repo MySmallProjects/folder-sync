@@ -315,11 +315,24 @@ public class TrashService : ITrashService
     {
         var ids = items.Select(i => i.Id).ToList();
         var versions = await _db.FileVersions.Where(v => ids.Contains(v.FileId)).ToListAsync(cancellationToken);
-        var freedBytes = versions.Sum(v => v.Size);
+
+        // Preserve any FileVersions still pinned by a folder snapshot
+        var versionIds = versions.Select(v => v.Id).ToList();
+        var pinnedIds = versionIds.Count == 0
+            ? new HashSet<int>()
+            : (await _db.FolderSnapshotEntries.AsNoTracking()
+                .Where(e => e.FileVersionId != null && versionIds.Contains(e.FileVersionId.Value))
+                .Select(e => e.FileVersionId!.Value)
+                .Distinct()
+                .ToListAsync(cancellationToken))
+                .ToHashSet();
+
+        var deletableVersions = versions.Where(v => !pinnedIds.Contains(v.Id)).ToList();
+        var freedBytes = deletableVersions.Sum(v => v.Size);
 
         await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
 
-        _db.FileVersions.RemoveRange(versions);
+        _db.FileVersions.RemoveRange(deletableVersions);
         _db.Files.RemoveRange(items);
 
         _db.ActivityLogs.Add(new ActivityLog
@@ -339,7 +352,7 @@ public class TrashService : ITrashService
         await tx.CommitAsync(cancellationToken);
 
         // Remove blobs only after the DB commit so a failed commit never loses content
-        foreach (var version in versions)
+        foreach (var version in deletableVersions)
         {
             await _blobStorage.DeleteBlobAsync(version.BlobRelativePath, cancellationToken);
         }
@@ -357,8 +370,19 @@ public class TrashService : ITrashService
             .Skip(Math.Max(retentionCount - 1, 0))
             .ToListAsync(cancellationToken);
 
+        if (oldVersions.Count == 0) return;
+
+        var oldIds = oldVersions.Select(v => v.Id).ToList();
+        var pinnedIds = (await _db.FolderSnapshotEntries.AsNoTracking()
+            .Where(e => e.FileVersionId != null && oldIds.Contains(e.FileVersionId.Value))
+            .Select(e => e.FileVersionId!.Value)
+            .Distinct()
+            .ToListAsync(cancellationToken))
+            .ToHashSet();
+
         foreach (var oldVer in oldVersions)
         {
+            if (pinnedIds.Contains(oldVer.Id)) continue;
             _db.FileVersions.Remove(oldVer);
             await _blobStorage.DeleteBlobAsync(oldVer.BlobRelativePath, cancellationToken);
         }

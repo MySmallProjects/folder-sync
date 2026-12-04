@@ -44,7 +44,29 @@ public record AdminUserDto(
     DateTime? LastLoginUtc,
     bool IsDisabled,
     bool IsDeleted,
-    DateTime? DeletedUtc
+    DateTime? DeletedUtc,
+    long? QuotaBytes = null,
+    long? EffectiveQuotaBytes = null,
+    long ActiveUsedSpace = 0,
+    long SnapshotsUsedSpace = 0,
+    long TotalUsedSpace = 0
+);
+
+public record UpdateUserQuotaRequest(
+    long? QuotaBytes
+);
+
+public record UserStorageDetailsDto(
+    int UserId,
+    string Username,
+    long? QuotaBytes,
+    long? EffectiveQuotaBytes,
+    long ActiveUsedSpace,
+    long SnapshotsUsedSpace,
+    long OtherUsedSpace,
+    long TotalUsedSpace,
+    long TrashUsedSpace = 0,
+    long VersionHistoryUsedSpace = 0
 );
 
 public record CreateUserRequest(
@@ -168,7 +190,67 @@ public record PurgeResponse(
 public record StorageInfoDto(
     long TotalSpace,
     long UsedSpace,
-    long? Quota
+    long? Quota,
+    long ActiveUsedSpace = 0,
+    long SnapshotsUsedSpace = 0,
+    long OtherUsedSpace = 0,
+    long TrashUsedSpace = 0,
+    long VersionHistoryUsedSpace = 0
+);
+
+public record SnapshotFolderDto(
+    string FolderPath,
+    int SnapshotCount,
+    long TotalSnapshotBytes,
+    bool IsFolderDeleted,
+    DateTime? LatestSnapshotUtc
+);
+
+public record SnapshotDto(
+    string Id,
+    string FolderPath,
+    string Name,
+    int SequenceNumber,
+    int FileCount,
+    int DirectoryCount,
+    long LogicalSizeBytes,
+    long ExclusiveSizeBytes,
+    DateTime CreatedUtc,
+    string? CreatedByDeviceId,
+    string? CreatedByDeviceName
+);
+
+public record CreateSnapshotRequest(
+    string FolderPath,
+    string Name
+);
+
+public record RenameSnapshotRequest(
+    string Name
+);
+
+public record SnapshotRestorePreviewDto(
+    string SnapshotId,
+    string SnapshotName,
+    string FolderPath,
+    IReadOnlyList<string> SnapshotsToDelete,
+    int FilesToOverwrite,
+    int FilesToRestore,
+    int FilesToRemove
+);
+
+public record SnapshotRestoreResultDto(
+    string SnapshotId,
+    string FolderPath,
+    int FilesRestored,
+    int FilesRemoved,
+    int DeletedSnapshotsCount,
+    long FreedBytes
+);
+
+public record DeleteSnapshotsResultDto(
+    int DeletedCount,
+    long FreedBytes
 );
 
 public record ActivityLogDto(

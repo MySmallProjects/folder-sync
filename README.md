@@ -379,15 +379,26 @@ All endpoints require a Bearer token (`Authorization: Bearer <token>`) except `/
 | `POST` | `/api/trash/{id}/restore` | Restore a deleted file/folder (optionally at `targetPath` as a copy) | Deleted Files tab |
 | `DELETE` | `/api/trash/{id}` | Permanently delete a tombstoned item and its stored version blobs | Deleted Files tab |
 | `DELETE` | `/api/trash` | Empty trash: permanently delete all tombstoned items and blobs for the user | Deleted Files tab |
+| `GET` | `/api/snapshots/folders` | List top-level folders with snapshot counts and total snapshot disk cost | Snapshots tab |
+| `GET` | `/api/snapshots?folder=` | List linear snapshots for a top-level folder | Snapshots tab / Web Viewer |
+| `POST` | `/api/snapshots` | Create a named snapshot for a top-level folder | Snapshots tab |
+| `PATCH` | `/api/snapshots/{id}` | Rename an existing snapshot | Snapshots tab |
+| `GET` | `/api/snapshots/{id}/restore-preview` | Preview affected files and newer snapshots that will be deleted on restore | Snapshots tab |
+| `POST` | `/api/snapshots/{id}/restore` | Destructive VM-style rollback to a snapshot (deletes newer snapshots) | Snapshots tab |
+| `DELETE` | `/api/snapshots/{id}` | Delete a single snapshot and garbage-collect unreferenced blobs | Snapshots tab |
+| `DELETE` | `/api/snapshots?folder=` | Delete all snapshots for a top-level folder and reclaim space | Snapshots tab |
+| `GET` | `/api/snapshots/{id}/export` | Stream snapshot contents as an on-demand ZIP archive | Snapshots tab |
 | `POST` | `/api/files/move` | Rename or move file path | `MoveAsync` |
 | `PATCH`| `/api/files/{id}` | Update last modified UTC timestamp | `SetLastModifiedAsync` |
-| `GET` | `/api/storage` | Returns total disk space, used space, and quota | `GetStorageInfoAsync` |
+| `GET` | `/api/storage` | Returns total disk space, used space, quota, and Active vs. Snapshots breakdown | `GetStorageInfoAsync` / Accounts tab |
 | `GET` | `/api/logs` | Query paged server activity logs (scoped to user, filterable by action/result/date) | Log viewer |
 | `POST` | `/api/logs/client` | Report client-side sync events and errors to the server log | Diagnostics |
 | `GET/PUT`| `/api/settings` | Admin-only API key/value settings | Settings management |
-| `GET/POST`| `/api/users` | Admin-only user list and new regular user creation | Web User Admin |
+| `GET/POST`| `/api/users` | Admin-only user list (with quota & usage summary) and new regular user creation | Web User Admin |
 | `PATCH` | `/api/users/{id}/status` | Admin-only enable, disable, or mark/restore deleted user | Web User Admin |
 | `PUT` | `/api/users/{id}/password` | Admin-only change a regular user's password | Web User Admin |
+| `GET` | `/api/users/{id}/storage` | Admin-only per-user storage and quota breakdown | Web User Admin (Details) |
+| `PUT` | `/api/users/{id}/quota` | Admin-only set or clear a user's storage quota limit | Web User Admin (Details) |
 | `GET/DELETE`| `/api/devices`, `/api/devices/{id}` | List or revoke user devices | Device management |
 
 ---
@@ -615,6 +626,36 @@ Never store SMB passwords, S3 secret keys, or `Jwt:Secret` in plain `appsettings
   - For **SMB**, create a dedicated service account with read/write/delete permissions restricted to only the target share/folder.
   - For **AWS S3**, prefer an IAM Role (instance profile / IRSA) with `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, and `s3:ListBucket` scoped to the bucket/prefix instead of static keys.
   - For **S3-compatible** endpoints (MinIO/R2/B2), use an HTTPS `ServiceUrl` in production.
+
+---
+
+## Hierarchical Folder Snapshots & Storage Quota
+
+FolderSyncEr supports **VM-style, linear hierarchical snapshots** for top-level folders, backed by server-side metadata manifests that pin immutable `FileVersions` blobs across all supported storage providers (`Local`, `Smb`, `S3`, `Sftp`, `Ftp`).
+
+### How Snapshots Work
+- **Top-level folder scope**: Snapshots can be taken on any top-level folder in your sync root. Creating a snapshot records the folder's entire recursive file and directory tree instantaneously with zero blob duplication.
+- **Blob pinning & automatic GC**: Any historical file blob referenced by a snapshot is protected from `VersionRetentionCount` pruning and Trash purges. When a snapshot is deleted, any blobs no longer needed by active files or remaining snapshots are automatically garbage-collected.
+- **Linear VM-style restore**: Snapshots form a single linear sequence per folder (`#1 → #2 → #3`). Restoring an earlier snapshot (e.g. `#1`) overwrites all current files in that folder to match `#1` (reverting modified files, restoring deleted files, and removing newer files) and **permanently deletes any newer snapshots** (`#2`, `#3`). Before restoring, the client displays a preview warning listing the exact newer snapshots that will be deleted and the number of files affected. Once restored on the server, all connected devices converge automatically on the next sync.
+- **Sync-first guard**: Creating or restoring a snapshot requires the client to be online, signed in, and fully in sync with the server (the **Snapshots** tab is disabled when offline or when the account is disabled).
+- **Rename & delete resilience**: Renaming a top-level folder automatically carries its snapshots over to the new name. Soft-deleting a top-level folder preserves its snapshots so restoring the folder (or restoring a snapshot) brings them back.
+- **ZIP download & Web Viewer visibility**: Any snapshot can be downloaded on demand as a `.zip` archive from the desktop client to inspect its contents without restoring. In the Web File Viewer, selecting a top-level folder displays a read-only list of its snapshots in the **Item Metadata & Actions** panel.
+
+### Understanding Snapshot Size Figures
+Because snapshots deduplicate and share immutable file blobs, the client displays three distinct size metrics:
+
+| Metric | Meaning |
+|---|---|
+| **Logical size** *(per snapshot)* | Full size of the folder at that point in time (what you get if you download it as a ZIP). |
+| **Reclaimable space / Cost** *(per snapshot)* | Space freed immediately if you delete **only this snapshot** (old blobs unique to this snapshot and no longer live). |
+| **Total disk space used by snapshots** *(folder header)* | Space freed if you click **Delete All** (all non-live blobs referenced by *any* snapshot of this folder). |
+
+> [!NOTE]
+> The sum of individual **Reclaimable space** values is normally **less than or equal to** the folder's **Total disk space used by snapshots**. The difference is **shared snapshot data** — old file versions that are no longer in the live folder but are still referenced by 2 or more snapshots. Deleting a single snapshot cannot free a shared blob until only one snapshot still references it (or until **Delete All** is used).
+
+### Storage Quota & Usage Breakdown
+- **Per-user quotas**: Administrators can view and edit per-user storage quota limits in the Web File Viewer under **User Admin → User Accounts → 📊 Details** (clearing a user's quota falls back to `Storage:UserQuotaBytes` or unlimited). Quotas are currently **informational/tracked only** and do not block uploads.
+- **Desktop client display**: The **Accounts** tab includes a **Storage & Quota** card showing **Quota Limit**, **Disk Used (Active)**, and **Used by Snapshots** (blobs kept alive exclusively by snapshots, without double-counting active files). When total usage exceeds the quota limit, the progress bar turns red and displays an **Over quota** indicator.
 
 ---
 

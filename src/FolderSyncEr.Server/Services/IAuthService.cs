@@ -32,5 +32,7 @@ public interface IAuthService
     Task<(AdminUserDto? User, string? Error)> CreateRegularUserAsync(string username, string password, CancellationToken cancellationToken);
     Task<(AdminUserDto? User, string? Error, bool NotFound)> UpdateUserStatusAsync(int userId, bool? isDisabled, bool? isDeleted, CancellationToken cancellationToken);
     Task<(bool Success, string? Error, bool NotFound)> ChangeUserPasswordAsync(int userId, string newPassword, CancellationToken cancellationToken);
+    Task<(AdminUserDto? User, string? Error, bool NotFound)> UpdateUserQuotaAsync(int userId, long? quotaBytes, CancellationToken cancellationToken);
+    Task<UserStorageDetailsDto?> GetUserStorageDetailsAsync(int userId, CancellationToken cancellationToken);
 }
 

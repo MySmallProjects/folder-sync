@@ -493,6 +493,10 @@
                                                         <TextBlock Grid.Column="1" Text="{Binding ServerVersionText}" FontSize="11" Foreground="#E5E7EB"/>
                                                     </Grid>
                                                     <Grid ColumnDefinitions="90,*">
+                                                        <TextBlock Grid.Column="0" Text="History:" FontSize="11" Foreground="#9CA3AF"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ServerHistorySizeText}" FontSize="11" Foreground="#F59E0B" TextWrapping="Wrap"/>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="90,*">
                                                         <TextBlock Grid.Column="0" Text="Size:" FontSize="11" Foreground="#9CA3AF"/>
                                                         <TextBlock Grid.Column="1" Text="{Binding ServerSizeFormatted}" FontSize="11" Foreground="#E5E7EB"/>
                                                     </Grid>
@@ -1021,6 +1025,73 @@
                                             </StackPanel>
                                         </Border>
 
+                                        <!-- 2b. Storage & Quota Breakdown -->
+                                        <Border Background="#1F2937" CornerRadius="10" Padding="18" BorderBrush="#374151" BorderThickness="1"
+                                                IsEnabled="{Binding IsStorageQuotaAvailable}">
+                                            <StackPanel Spacing="12">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <StackPanel Grid.Column="0" Spacing="2">
+                                                        <TextBlock Text="Storage &amp; Quota" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                                        <TextBlock Text="Server storage usage across active files and snapshots." FontSize="12" Foreground="#9CA3AF"/>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Content="↻ Refresh" Command="{Binding RefreshStorageQuotaCommand}"
+                                                            IsEnabled="{Binding IsStorageQuotaAvailable}"
+                                                            Background="#374151" Foreground="#E5E7EB" Padding="12,6" CornerRadius="6" VerticalAlignment="Center"/>
+                                                </Grid>
+
+                                                <Grid ColumnDefinitions="*,*,*,*,*" Margin="0,4,0,0">
+                                                    <Border Grid.Column="0" Background="#111827" CornerRadius="8" Padding="10" Margin="0,0,4,0">
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock Text="QUOTA LIMIT" FontSize="10" FontWeight="SemiBold" Foreground="#9CA3AF"/>
+                                                            <TextBlock Text="{Binding QuotaLimitText}" FontSize="14" FontWeight="Bold" Foreground="#F9FAFB"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Grid.Column="1" Background="#111827" CornerRadius="8" Padding="10" Margin="2,0">
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock Text="ACTIVE FILES" FontSize="10" FontWeight="SemiBold" Foreground="#9CA3AF"/>
+                                                            <TextBlock Text="{Binding ActiveDiskUsedText}" FontSize="14" FontWeight="Bold" Foreground="#60A5FA"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Grid.Column="2" Background="#111827" CornerRadius="8" Padding="10" Margin="2,0">
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock Text="SNAPSHOTS" FontSize="10" FontWeight="SemiBold" Foreground="#9CA3AF"/>
+                                                            <TextBlock Text="{Binding SnapshotsUsedText}" FontSize="14" FontWeight="Bold" Foreground="#A78BFA"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Grid.Column="3" Background="#111827" CornerRadius="8" Padding="10" Margin="2,0"
+                                                            ToolTip.Tip="Retained previous versions of active files">
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock Text="VERSION HISTORY" FontSize="10" FontWeight="SemiBold" Foreground="#9CA3AF"/>
+                                                            <TextBlock Text="{Binding VersionHistoryUsedText}" FontSize="14" FontWeight="Bold" Foreground="#F59E0B"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Grid.Column="4" Background="#111827" CornerRadius="8" Padding="10" Margin="4,0,0,0"
+                                                            ToolTip.Tip="Soft-deleted files waiting in Trash">
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock Text="TRASH" FontSize="10" FontWeight="SemiBold" Foreground="#9CA3AF"/>
+                                                            <TextBlock Text="{Binding TrashUsedText}" FontSize="14" FontWeight="Bold" Foreground="#F87171"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Grid>
+
+                                                <StackPanel Spacing="4" IsVisible="{Binding HasQuotaLimit}">
+                                                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding QuotaUsagePercent}"
+                                                                 Foreground="{Binding QuotaBarForeground}"
+                                                                 Height="8" CornerRadius="4"/>
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <TextBlock FontSize="11" Foreground="#9CA3AF">
+                                                            <Run Text="Total used: "/>
+                                                            <Run Text="{Binding TotalDiskUsedText}" Foreground="#E5E7EB" FontWeight="SemiBold"/>
+                                                            <Run Text=" of "/>
+                                                            <Run Text="{Binding QuotaLimitText}" Foreground="#E5E7EB" FontWeight="SemiBold"/>
+                                                        </TextBlock>
+                                                        <TextBlock Text="• Over quota" FontSize="11" FontWeight="SemiBold" Foreground="#EF4444"
+                                                                   IsVisible="{Binding IsOverQuota}"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+
                                         <!-- 3. Authentication & Session -->
                                         <Border Background="#1F2937" CornerRadius="10" Padding="18" BorderBrush="#374151" BorderThickness="1"
                                                 DataContext="{Binding Login}" x:DataType="vm:LoginViewModel">
@@ -1188,6 +1259,222 @@
                                         Padding="16,7" CornerRadius="6"/>
                             </Grid>
                         </Border>
+                    </Grid>
+                </TabItem>
+
+                <!-- 7. Snapshots Tab -->
+                <TabItem IsEnabled="{Binding Snapshots.IsTabAvailable}">
+                    <TabItem.Header>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="📸" FontSize="14" VerticalAlignment="Center"/>
+                            <TextBlock Text="Snapshots" FontSize="13" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </TabItem.Header>
+                    <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="0,12,0,0" DataContext="{Binding Snapshots}" x:DataType="vm:SnapshotsViewModel">
+                        <!-- Snapshots Toolbar -->
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="Top-Level Folder Snapshots" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6"/>
+                                <TextBlock Text="Select a top-level folder on the left to view, create, download, or restore linear point-in-time snapshots."
+                                           FontSize="12" Foreground="#9CA3AF"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="↻ Refresh" Command="{Binding RefreshCommand}"
+                                    Background="#374151" Foreground="#E5E7EB" Padding="14,7" CornerRadius="6" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <!-- Sync Guard Banner -->
+                        <Border Grid.Row="1" Background="#451A03" BorderBrush="#D97706" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10"
+                                IsVisible="{Binding ShowNotSyncedBanner}">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="{Binding NotSyncedMessage}" Foreground="#FDE68A" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <Button Grid.Column="1" Content="🔄 Sync Now" Command="{Binding SyncNowCommand}"
+                                        IsEnabled="{Binding !IsBusy}"
+                                        Background="#D97706" Foreground="White" Padding="12,5" CornerRadius="6" Margin="12,0,0,0"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Status Message -->
+                        <Border Grid.Row="2" Background="#1F2937" BorderBrush="#374151" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,10"
+                                IsVisible="{Binding HasStatusMessage}">
+                            <TextBlock Text="{Binding StatusMessage}" Foreground="{Binding StatusBrush}" FontSize="12" TextWrapping="Wrap"/>
+                        </Border>
+
+                        <!-- Master / Detail Layout -->
+                        <Grid Grid.Row="3" ColumnDefinitions="280,*">
+                            <!-- Left: Top-Level Folders List -->
+                            <Border Grid.Column="0" Background="#1F2937" BorderBrush="#374151" BorderThickness="1" CornerRadius="10" Padding="8">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Top" Text="FOLDERS" FontSize="11" FontWeight="SemiBold" Foreground="#9CA3AF" Margin="6,4,6,8"/>
+                                    <ListBox ItemsSource="{Binding Folders}" SelectedItem="{Binding SelectedFolder, Mode=TwoWay}" Background="Transparent">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SnapshotFolderItemViewModel">
+                                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="2,4">
+                                                    <TextBlock Grid.Column="0" Text="📁" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding FolderPath}" FontSize="13" Foreground="#F3F4F6"
+                                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                    <Border Grid.Column="2" Background="#7F1D1D" CornerRadius="4" Padding="5,1" Margin="6,0,0,0"
+                                                            IsVisible="{Binding IsFolderDeleted}" VerticalAlignment="Center">
+                                                        <TextBlock Text="Deleted" FontSize="10" Foreground="#FCA5A5"/>
+                                                    </Border>
+                                                    <Border Grid.Column="3" Background="#4F46E5" CornerRadius="10" Padding="7,2" Margin="6,0,0,0"
+                                                            IsVisible="{Binding HasSnapshots}" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding SnapshotCountText}" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                                                    </Border>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Right: Slide-out Snapshot Details Panel -->
+                            <Border Grid.Column="1" Margin="12,0,0,0" Background="#1F2937" BorderBrush="#374151" BorderThickness="1" CornerRadius="10" Padding="16"
+                                    IsVisible="{Binding IsPanelOpen}">
+                                <DockPanel>
+                                    <!-- Panel Header -->
+                                    <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,12">
+                                        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+                                            <StackPanel Grid.Column="0" Spacing="2">
+                                                <TextBlock Text="{Binding SelectedFolderHeader}" FontSize="18" FontWeight="Bold" Foreground="#F9FAFB"/>
+                                                <TextBlock FontSize="12" Foreground="#9CA3AF">
+                                                    <Run Text="Disk space used by snapshots: "/>
+                                                    <Run Text="{Binding SelectedFolderCostText}" Foreground="#A78BFA" FontWeight="SemiBold"/>
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" Content="+ Take Snapshot" Command="{Binding BeginCreateSnapshotCommand}"
+                                                    IsEnabled="{Binding CanTakeSnapshot}"
+                                                    Background="#2563EB" Foreground="White" Padding="12,7" CornerRadius="6" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="2" Content="Delete All" Command="{Binding RequestDeleteAllCommand}"
+                                                    IsEnabled="{Binding CanDeleteAllSnapshots}"
+                                                    Background="#991B1B" Foreground="White" Padding="12,7" CornerRadius="6" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="3" Content="✕" Command="{Binding ClosePanelCommand}"
+                                                    Background="#374151" Foreground="#E5E7EB" Padding="10,7" CornerRadius="6" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        </Grid>
+
+                                        <!-- Inline Take Snapshot Name Prompt -->
+                                        <Border Background="#111827" BorderBrush="#2563EB" BorderThickness="1" CornerRadius="8" Padding="12"
+                                                IsVisible="{Binding IsCreatePromptVisible}">
+                                            <StackPanel Spacing="8">
+                                                <TextBlock Text="Snapshot Name (max 100 characters)" FontSize="12" FontWeight="SemiBold" Foreground="#E5E7EB"/>
+                                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                                    <TextBox Grid.Column="0" Text="{Binding NewSnapshotName, Mode=TwoWay}" MaxLength="100"
+                                                             Watermark="Enter a friendly snapshot name"/>
+                                                    <Button Grid.Column="1" Content="Create" Command="{Binding ConfirmCreateSnapshotCommand}"
+                                                            IsEnabled="{Binding !IsBusy}"
+                                                            Background="#10B981" Foreground="White" Padding="14,6" CornerRadius="6" Margin="8,0,0,0"/>
+                                                    <Button Grid.Column="2" Content="Cancel" Command="{Binding CancelCreateSnapshotCommand}"
+                                                            Background="#374151" Foreground="#E5E7EB" Padding="12,6" CornerRadius="6" Margin="6,0,0,0"/>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Inline Confirmation Box (Restore / Delete / Delete All) -->
+                                        <Border Background="#1F1215" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="12"
+                                                IsVisible="{Binding IsConfirmVisible}">
+                                            <StackPanel Spacing="8">
+                                                <TextBlock Text="{Binding ConfirmTitle}" FontSize="14" FontWeight="Bold" Foreground="#FCA5A5"/>
+                                                <TextBlock Text="{Binding ConfirmMessage}" FontSize="12" Foreground="#F3F4F6" TextWrapping="Wrap"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                                                    <Button Content="Cancel" Command="{Binding ConfirmDialogCancelCommand}"
+                                                            Background="#374151" Foreground="#E5E7EB" Padding="12,6" CornerRadius="6"/>
+                                                    <Button Content="Confirm" Command="{Binding ConfirmDialogAcceptCommand}"
+                                                            IsEnabled="{Binding !IsBusy}"
+                                                            Background="#DC2626" Foreground="White" Padding="14,6" CornerRadius="6"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+
+                                    <!-- Selected Snapshot Details & Actions (Bottom) -->
+                                    <Border DockPanel.Dock="Bottom" Background="#111827" BorderBrush="#374151" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,12,0,0"
+                                            IsVisible="{Binding HasSelectedSnapshot}">
+                                        <StackPanel Spacing="10">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBox Grid.Column="0" Text="{Binding EditSnapshotName, Mode=TwoWay}" MaxLength="100"
+                                                         Watermark="Friendly snapshot name"/>
+                                                <Button Grid.Column="1" Content="Rename" Command="{Binding RenameSelectedSnapshotCommand}"
+                                                        IsEnabled="{Binding CanDeleteOrExportSelected}"
+                                                        Background="#374151" Foreground="#E5E7EB" Padding="12,6" CornerRadius="6" Margin="8,0,0,0"/>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,*,*" DataContext="{Binding SelectedSnapshot}" x:DataType="vm:SnapshotItemViewModel">
+                                                <StackPanel Grid.Column="0" Spacing="2">
+                                                    <TextBlock Text="CREATED" FontSize="10" Foreground="#9CA3AF"/>
+                                                    <TextBlock Text="{Binding CreatedLocalText}" ToolTip.Tip="{Binding CreatedUtcToolTip}" FontSize="12" Foreground="#E5E7EB"/>
+                                                    <TextBlock Text="{Binding DeviceDisplay}" FontSize="11" Foreground="#9CA3AF"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Spacing="2">
+                                                    <TextBlock Text="CONTENTS" FontSize="10" Foreground="#9CA3AF"/>
+                                                    <TextBlock Text="{Binding ContentsSummary}" FontSize="12" Foreground="#E5E7EB"/>
+                                                    <TextBlock FontSize="11" Foreground="#9CA3AF">
+                                                        <Run Text="Logical size: "/>
+                                                        <Run Text="{Binding LogicalSizeText}" Foreground="#E5E7EB"/>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Spacing="2">
+                                                    <TextBlock Text="RECLAIMABLE SPACE" FontSize="10" Foreground="#9CA3AF"/>
+                                                    <TextBlock Text="{Binding ExclusiveSizeText}" FontSize="13" FontWeight="SemiBold" Foreground="#A78BFA"/>
+                                                    <TextBlock Text="Freed if deleted" FontSize="11" Foreground="#9CA3AF"/>
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button Content="⏪ Restore Snapshot" Command="{Binding RequestRestoreSelectedCommand}"
+                                                        IsEnabled="{Binding CanRestoreSelected}"
+                                                        Background="#D97706" Foreground="White" Padding="12,6" CornerRadius="6"/>
+                                                <Button Content="⬇ Download ZIP" Command="{Binding DownloadSelectedSnapshotZipCommand}"
+                                                        IsEnabled="{Binding CanDeleteOrExportSelected}"
+                                                        Background="#2563EB" Foreground="White" Padding="12,6" CornerRadius="6"/>
+                                                <Button Content="🗑 Delete Snapshot" Command="{Binding RequestDeleteSelectedCommand}"
+                                                        IsEnabled="{Binding CanDeleteOrExportSelected}"
+                                                        Background="#991B1B" Foreground="White" Padding="12,6" CornerRadius="6"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Linear Snapshots List -->
+                                    <Grid>
+                                        <TextBlock Text="No snapshots yet for this folder. Click 'Take Snapshot' above to create the first restore point."
+                                                   Foreground="#9CA3AF" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   TextWrapping="Wrap" IsVisible="{Binding !HasSnapshotsInFolder}"/>
+                                        <ListBox ItemsSource="{Binding Snapshots}" SelectedItem="{Binding SelectedSnapshot, Mode=TwoWay}"
+                                                 Background="Transparent" IsVisible="{Binding HasSnapshotsInFolder}">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:SnapshotItemViewModel">
+                                                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="4,6">
+                                                        <Border Grid.Column="0" Background="#374151" CornerRadius="6" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding SequenceLabel}" FontSize="11" FontWeight="Bold" Foreground="#E5E7EB"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1" Spacing="2">
+                                                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="#F9FAFB"/>
+                                                            <TextBlock FontSize="11" Foreground="#9CA3AF">
+                                                                <Run Text="{Binding CreatedLocalText}"/>
+                                                                <Run Text=" • "/>
+                                                                <Run Text="{Binding ContentsSummary}"/>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding LogicalSizeText}" FontSize="12" Foreground="#E5E7EB" HorizontalAlignment="Right"/>
+                                                            <TextBlock FontSize="10" Foreground="#A78BFA" HorizontalAlignment="Right">
+                                                                <Run Text="Cost: "/>
+                                                                <Run Text="{Binding ExclusiveSizeText}"/>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </Grid>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Right Placeholder when no folder is selected -->
+                            <Border Grid.Column="1" Margin="12,0,0,0" Background="#111827" BorderBrush="#374151" BorderThickness="1" CornerRadius="10" Padding="24"
+                                    IsVisible="{Binding !IsPanelOpen}">
+                                <TextBlock Text="Select a top-level folder on the left to manage its snapshots."
+                                           Foreground="#9CA3AF" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
                     </Grid>
                 </TabItem>
             </TabControl>

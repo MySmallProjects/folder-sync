@@ -138,6 +138,100 @@ public partial class AccountViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private bool _isSynchronizing;
 
+    // Storage & Quota Breakdown (shown in Accounts tab between Local Sync Directory and Authentication & Session)
+    [ObservableProperty]
+    private string _quotaLimitText = "—";
+
+    [ObservableProperty]
+    private string _activeDiskUsedText = "—";
+
+    [ObservableProperty]
+    private string _snapshotsUsedText = "—";
+
+    [ObservableProperty]
+    private string _versionHistoryUsedText = "—";
+
+    [ObservableProperty]
+    private string _trashUsedText = "—";
+
+    [ObservableProperty]
+    private string _totalDiskUsedText = "—";
+
+    private static readonly IBrush QuotaNormalBrush = Brush.Parse("#3B82F6");
+    private static readonly IBrush QuotaOverLimitBrush = Brush.Parse("#EF4444");
+
+    [ObservableProperty]
+    private bool _hasQuotaLimit;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(QuotaBarForeground))]
+    private bool _isOverQuota;
+
+    public IBrush QuotaBarForeground => IsOverQuota ? QuotaOverLimitBrush : QuotaNormalBrush;
+
+    [ObservableProperty]
+    private double _quotaUsagePercent;
+
+    [ObservableProperty]
+    private bool _isLoadingStorageQuota;
+
+    public bool IsStorageQuotaAvailable => Login.IsLoggedIn && Connection.IsConnected;
+
+    [RelayCommand]
+    public async Task RefreshStorageQuotaAsync()
+    {
+        OnPropertyChanged(nameof(IsStorageQuotaAvailable));
+        if (!Login.IsLoggedIn || !Connection.IsConnected)
+        {
+            ClearStorageQuotaDisplay();
+            return;
+        }
+
+        IsLoadingStorageQuota = true;
+        try
+        {
+            var info = await Api.GetStorageInfoAsync();
+            var totalUsed = info.ActiveUsedSpace + info.SnapshotsUsedSpace + info.OtherUsedSpace;
+            if (totalUsed == 0 && info.UsedSpace > 0 && info.ActiveUsedSpace == 0 && info.SnapshotsUsedSpace == 0)
+            {
+                totalUsed = info.UsedSpace;
+            }
+
+            QuotaLimitText = info.Quota.HasValue ? SnapshotsViewModel.FormatBytes(info.Quota.Value) : "Unlimited";
+            ActiveDiskUsedText = SnapshotsViewModel.FormatBytes(info.ActiveUsedSpace);
+            SnapshotsUsedText = SnapshotsViewModel.FormatBytes(info.SnapshotsUsedSpace);
+            VersionHistoryUsedText = SnapshotsViewModel.FormatBytes(info.VersionHistoryUsedSpace);
+            TrashUsedText = SnapshotsViewModel.FormatBytes(info.TrashUsedSpace);
+            TotalDiskUsedText = SnapshotsViewModel.FormatBytes(totalUsed);
+            HasQuotaLimit = info.Quota.HasValue && info.Quota.Value > 0;
+            IsOverQuota = HasQuotaLimit && totalUsed > info.Quota!.Value;
+            QuotaUsagePercent = HasQuotaLimit
+                ? Math.Clamp((double)totalUsed / info.Quota!.Value * 100.0, 0.0, 100.0)
+                : 0.0;
+        }
+        catch
+        {
+            // Keep last known values or dashes if server unreachable
+        }
+        finally
+        {
+            IsLoadingStorageQuota = false;
+        }
+    }
+
+    private void ClearStorageQuotaDisplay()
+    {
+        QuotaLimitText = "—";
+        ActiveDiskUsedText = "—";
+        SnapshotsUsedText = "—";
+        VersionHistoryUsedText = "—";
+        TrashUsedText = "—";
+        TotalDiskUsedText = "—";
+        HasQuotaLimit = false;
+        IsOverQuota = false;
+        QuotaUsagePercent = 0.0;
+    }
+
     [ObservableProperty]
     private bool _isServerUnreachable;
 
@@ -342,6 +436,7 @@ public partial class AccountViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(StatusBrush));
                 OnPropertyChanged(nameof(StatusToolTip));
                 OnPropertyChanged(nameof(IsReadyForSync));
+                OnPropertyChanged(nameof(IsStorageQuotaAvailable));
 
                 if (Connection.IsConnected)
                 {
@@ -403,6 +498,11 @@ public partial class AccountViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(StatusBrush));
                 OnPropertyChanged(nameof(StatusToolTip));
                 OnPropertyChanged(nameof(IsReadyForSync));
+                OnPropertyChanged(nameof(IsStorageQuotaAvailable));
+                if (!Login.IsLoggedIn)
+                {
+                    ClearStorageQuotaDisplay();
+                }
             }
 
             if (e.PropertyName == nameof(Login.IsLoggedIn))

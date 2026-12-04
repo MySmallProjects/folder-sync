@@ -257,7 +257,13 @@ public class AuthService : IAuthService
             .AsNoTracking()
             .OrderByDescending(u => u.Role == "Admin")
             .ThenBy(u => u.Id)
-            .Select(u => new AdminUserDto(
+            .ToListAsync(cancellationToken);
+
+        var result = new List<AdminUserDto>(users.Count);
+        foreach (var u in users)
+        {
+            var breakdown = await StorageUsageCalculator.CalculateAsync(_db, _config, u.Id, cancellationToken);
+            result.Add(new AdminUserDto(
                 u.Id,
                 u.Username,
                 u.Role,
@@ -265,10 +271,15 @@ public class AuthService : IAuthService
                 u.LastLoginUtc,
                 u.IsDisabled,
                 u.IsDeleted,
-                u.DeletedUtc))
-            .ToListAsync(cancellationToken);
+                u.DeletedUtc,
+                u.QuotaBytes,
+                breakdown.EffectiveQuotaBytes,
+                breakdown.ActiveUsedSpace,
+                breakdown.SnapshotsUsedSpace,
+                breakdown.TotalUsedSpace));
+        }
 
-        return users;
+        return result;
     }
 
     public async Task<(AdminUserDto? User, string? Error)> CreateRegularUserAsync(string username, string password, CancellationToken cancellationToken)
@@ -382,6 +393,67 @@ public class AuthService : IAuthService
 
         _logger.LogInformation("Admin changed password for user '{Username}' (Id={UserId}) and revoked active sessions", user.Username, user.Id);
         return (true, null, false);
+    }
+
+    public async Task<(AdminUserDto? User, string? Error, bool NotFound)> UpdateUserQuotaAsync(
+        int userId,
+        long? quotaBytes,
+        CancellationToken cancellationToken)
+    {
+        if (quotaBytes.HasValue && quotaBytes.Value < 0)
+        {
+            return (null, "Quota must be 0 or greater (or null for default/unlimited).", false);
+        }
+
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        if (user == null)
+        {
+            return (null, "User not found.", true);
+        }
+
+        user.QuotaBytes = quotaBytes;
+        await _db.SaveChangesAsync(cancellationToken);
+
+        var breakdown = await StorageUsageCalculator.CalculateAsync(_db, _config, user.Id, cancellationToken);
+        _logger.LogInformation("Admin updated quota for user '{Username}' (Id={UserId}) to {QuotaBytes}",
+            user.Username, user.Id, quotaBytes?.ToString() ?? "default");
+
+        return (new AdminUserDto(
+            user.Id,
+            user.Username,
+            user.Role,
+            user.CreatedUtc,
+            user.LastLoginUtc,
+            user.IsDisabled,
+            user.IsDeleted,
+            user.DeletedUtc,
+            user.QuotaBytes,
+            breakdown.EffectiveQuotaBytes,
+            breakdown.ActiveUsedSpace,
+            breakdown.SnapshotsUsedSpace,
+            breakdown.TotalUsedSpace), null, false);
+    }
+
+    public async Task<UserStorageDetailsDto?> GetUserStorageDetailsAsync(int userId, CancellationToken cancellationToken)
+    {
+        var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        if (user == null)
+        {
+            return null;
+        }
+
+        var breakdown = await StorageUsageCalculator.CalculateAsync(_db, _config, user.Id, cancellationToken);
+        return new UserStorageDetailsDto(
+            user.Id,
+            user.Username,
+            breakdown.UserQuotaBytes,
+            breakdown.EffectiveQuotaBytes,
+            breakdown.ActiveUsedSpace,
+            breakdown.SnapshotsUsedSpace,
+            breakdown.OtherUsedSpace,
+            breakdown.TotalUsedSpace,
+            breakdown.TrashUsedSpace,
+            breakdown.VersionHistoryUsedSpace);
     }
 
     private async Task RevokeAllUserSessionsInternalAsync(int userId, CancellationToken cancellationToken)

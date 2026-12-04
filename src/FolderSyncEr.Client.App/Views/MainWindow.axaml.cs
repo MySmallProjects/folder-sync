@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using FolderSyncEr.Client.App.ViewModels;
 
 namespace FolderSyncEr.Client.App.Views;
@@ -22,9 +23,28 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (DataContext is MainWindowViewModel vm && !vm.IsStartupInitialized)
+            if (DataContext is MainWindowViewModel vm)
             {
-                await vm.InitializeAsync();
+                vm.Snapshots.PickSaveZipPathAsync = async defaultFileName =>
+                {
+                    if (!StorageProvider.CanSave) return null;
+                    var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                    {
+                        Title = "Save Snapshot ZIP",
+                        SuggestedFileName = defaultFileName,
+                        DefaultExtension = "zip",
+                        FileTypeChoices = new[]
+                        {
+                            new FilePickerFileType("ZIP Archive") { Patterns = new[] { "*.zip" } }
+                        }
+                    });
+                    return file?.TryGetLocalPath();
+                };
+
+                if (!vm.IsStartupInitialized)
+                {
+                    await vm.InitializeAsync();
+                }
             }
         }
         catch (Exception ex)

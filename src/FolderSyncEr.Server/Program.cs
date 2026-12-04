@@ -41,6 +41,7 @@ builder.Services.AddBlobStorage(builder.Configuration);
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IFileService, FileService>();
 builder.Services.AddScoped<ITrashService, TrashService>();
+builder.Services.AddScoped<ISnapshotService, SnapshotService>();
 builder.Services.AddScoped<ILogService, LogService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
 
@@ -186,7 +187,13 @@ app.UseSwaggerUI(c =>
 
 // Serve embedded web file viewer at root (wwwroot/index.html, app.js)
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+    }
+});
 
 app.UseSerilogRequestLogging();
 
@@ -199,6 +206,7 @@ app.MapStatusEndpoints();
 app.MapAuthEndpoints();
 app.MapFileEndpoints();
 app.MapTrashEndpoints();
+app.MapSnapshotEndpoints();
 app.MapLogEndpoints();
 app.MapSettingEndpoints();
 app.MapDeviceEndpoints();
@@ -209,6 +217,7 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ServerDbContext>();
     await db.Database.EnsureCreatedAsync();
+    await SchemaUpgrader.EnsureSchemaUpToDateAsync(db, CancellationToken.None);
 
     var auth = scope.ServiceProvider.GetRequiredService<IAuthService>();
     var adminUser = builder.Configuration["Bootstrap:AdminUsername"] ?? "admin";

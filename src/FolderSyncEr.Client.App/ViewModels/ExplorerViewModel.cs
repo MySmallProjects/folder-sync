@@ -186,8 +186,18 @@ public partial class ExplorerViewModel : ViewModelBase
         _ = RefreshAsync();
     }
 
+    private CancellationTokenSource? _historyCts;
+
     partial void OnSelectedItemChanged(ExplorerItemViewModel? value)
     {
+        try
+        {
+            _historyCts?.Cancel();
+            _historyCts?.Dispose();
+        }
+        catch { }
+        _historyCts = null;
+
         if (value == null || value.IsPlaceholder)
         {
             IsInspectorOpen = false;
@@ -195,6 +205,47 @@ public partial class ExplorerViewModel : ViewModelBase
         }
 
         IsInspectorOpen = true;
+
+        if (!value.IsDirectory && !string.IsNullOrWhiteSpace(value.ServerFileId))
+        {
+            var cts = new CancellationTokenSource();
+            _historyCts = cts;
+            _ = LoadSelectedFileHistorySizeAsync(value, cts.Token);
+        }
+    }
+
+    private async Task LoadSelectedFileHistorySizeAsync(ExplorerItemViewModel item, CancellationToken ct)
+    {
+        var ctx = _getContext();
+        if (ctx?.Api == null || !ctx.IsConnected || !ctx.IsLoggedIn || string.IsNullOrWhiteSpace(item.ServerFileId))
+        {
+            item.ServerHistorySizeText = "—";
+            return;
+        }
+
+        item.ServerHistorySizeText = "Loading...";
+        try
+        {
+            var versions = await ctx.Api.GetFileVersionsAsync(item.ServerFileId, ct);
+            if (ct.IsCancellationRequested) return;
+
+            var oldVersions = versions.Where(v => !v.IsCurrent).ToList();
+            if (oldVersions.Count == 0)
+            {
+                RunOnUi(() => item.ServerHistorySizeText = "0 B (no older versions)");
+            }
+            else
+            {
+                var totalBytes = oldVersions.Sum(v => v.Size);
+                var label = $"{ExplorerItemViewModel.FormatBytes(totalBytes)} ({oldVersions.Count} {(oldVersions.Count == 1 ? "older version" : "older versions")})";
+                RunOnUi(() => item.ServerHistorySizeText = label);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            RunOnUi(() => item.ServerHistorySizeText = "—");
+        }
     }
 
     [RelayCommand]

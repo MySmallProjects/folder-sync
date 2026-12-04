@@ -869,6 +869,7 @@
                             <th>Role</th>
                             <th>Status</th>
                             <th>Storage Folder</th>
+                            <th>Quota</th>
                             <th>Created (UTC)</th>
                             <th>Last Login (UTC)</th>
                             <th>Actions</th>
@@ -876,14 +877,23 @@
                     </thead>
                     <tbody id="users-table-body">
                         <tr>
-                            <td colspan="8" class="empty-state">Loading users...</td>
+                            <td colspan="9" class="empty-state">Loading users...</td>
                         </tr>
                     </tbody>
                 </table>
             </div>
         </div>
+
+        <!-- User Storage & Quota Details Panel (shown when Details is clicked) -->
+        <div id="user-quota-details-panel" class="admin-panel" style="display: none; margin-top: 16px;">
+            <div class="panel-header">
+                <span id="user-quota-panel-title">User Storage &amp; Quota Details</span>
+                <button id="close-user-quota-btn" class="btn sm secondary" type="button">✕ Close</button>
+            </div>
+            <div id="user-quota-panel-body" style="padding: 16px; display: flex; flex-direction: column; gap: 12px;"></div>
+        </div>
     </section>
 
-    <script src="/app.js"></script>
+    <script src="/app.js?v=20261204"></script>
 </body>
 </html>

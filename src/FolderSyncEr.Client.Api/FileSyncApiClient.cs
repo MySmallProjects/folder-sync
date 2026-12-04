@@ -245,6 +245,19 @@ public class FileSyncApiClient : IFileSyncApi
         return await response.Content.ReadFromJsonAsync<FileDto>(cancellationToken: ct);
     }
 
+    public async Task<IReadOnlyList<FileVersionDto>> GetFileVersionsAsync(string id, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"api/files/{Uri.EscapeDataString(id)}/versions");
+        using var response = await _httpClient.GetAsync(uri, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return Array.Empty<FileVersionDto>();
+        }
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<List<FileVersionDto>>(cancellationToken: ct)
+            ?? new List<FileVersionDto>();
+    }
+
     public async Task<Stream> DownloadFileStreamAsync(string id, (long from, long? to)? range = null, CancellationToken ct = default)
     {
         var uri = BuildUri($"api/files/{Uri.EscapeDataString(id)}/content");
@@ -483,6 +496,104 @@ public class FileSyncApiClient : IFileSyncApi
         response.EnsureSuccessStatusCode();
 
         return (await response.Content.ReadFromJsonAsync<PagedResult<ActivityLogDto>>(cancellationToken: ct))!;
+    }
+
+    public async Task<IReadOnlyList<SnapshotFolderDto>> ListSnapshotFoldersAsync(CancellationToken ct = default)
+    {
+        var uri = BuildUri(ApiRoutes.SnapshotFolders);
+        using var response = await _httpClient.GetAsync(uri, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<List<SnapshotFolderDto>>(cancellationToken: ct)
+            ?? new List<SnapshotFolderDto>();
+    }
+
+    public async Task<IReadOnlyList<SnapshotDto>> ListFolderSnapshotsAsync(string folderPath, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}?folder={Uri.EscapeDataString(folderPath)}");
+        using var response = await _httpClient.GetAsync(uri, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<List<SnapshotDto>>(cancellationToken: ct)
+            ?? new List<SnapshotDto>();
+    }
+
+    public async Task<SnapshotActionResult<SnapshotDto>> CreateSnapshotAsync(string folderPath, string name, CancellationToken ct = default)
+    {
+        var uri = BuildUri(ApiRoutes.Snapshots);
+        using var response = await _httpClient.PostAsJsonAsync(uri, new CreateSnapshotRequest(folderPath, name), ct);
+        return await ToSnapshotActionResultAsync<SnapshotDto>(response, ct);
+    }
+
+    public async Task<SnapshotActionResult<SnapshotDto>> RenameSnapshotAsync(string snapshotId, string newName, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}/{Uri.EscapeDataString(snapshotId)}");
+        using var request = new HttpRequestMessage(HttpMethod.Patch, uri)
+        {
+            Content = JsonContent.Create(new RenameSnapshotRequest(newName))
+        };
+        using var response = await _httpClient.SendAsync(request, ct);
+        return await ToSnapshotActionResultAsync<SnapshotDto>(response, ct);
+    }
+
+    public async Task<SnapshotActionResult<SnapshotRestorePreviewDto>> GetSnapshotRestorePreviewAsync(string snapshotId, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}/{Uri.EscapeDataString(snapshotId)}/restore-preview");
+        using var response = await _httpClient.GetAsync(uri, ct);
+        return await ToSnapshotActionResultAsync<SnapshotRestorePreviewDto>(response, ct);
+    }
+
+    public async Task<SnapshotActionResult<SnapshotRestoreResultDto>> RestoreSnapshotAsync(string snapshotId, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}/{Uri.EscapeDataString(snapshotId)}/restore");
+        using var response = await _httpClient.PostAsync(uri, content: null, ct);
+        return await ToSnapshotActionResultAsync<SnapshotRestoreResultDto>(response, ct);
+    }
+
+    public async Task<SnapshotActionResult<DeleteSnapshotsResultDto>> DeleteSnapshotAsync(string snapshotId, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}/{Uri.EscapeDataString(snapshotId)}");
+        using var response = await _httpClient.DeleteAsync(uri, ct);
+        return await ToSnapshotActionResultAsync<DeleteSnapshotsResultDto>(response, ct);
+    }
+
+    public async Task<SnapshotActionResult<DeleteSnapshotsResultDto>> DeleteAllSnapshotsAsync(string folderPath, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}?folder={Uri.EscapeDataString(folderPath)}");
+        using var response = await _httpClient.DeleteAsync(uri, ct);
+        return await ToSnapshotActionResultAsync<DeleteSnapshotsResultDto>(response, ct);
+    }
+
+    public async Task<Stream> ExportSnapshotZipAsync(string snapshotId, CancellationToken ct = default)
+    {
+        var uri = BuildUri($"{ApiRoutes.Snapshots}/{Uri.EscapeDataString(snapshotId)}/export");
+        var response = await _httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStreamAsync(ct);
+    }
+
+    private static async Task<SnapshotActionResult<T>> ToSnapshotActionResultAsync<T>(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            var value = await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct);
+            return new SnapshotActionResult<T>(true, false, value, null);
+        }
+
+        string? detail = null;
+        try
+        {
+            var problem = await response.Content.ReadFromJsonAsync<ProblemBody>(cancellationToken: ct);
+            detail = problem?.Detail ?? problem?.Title;
+        }
+        catch
+        {
+            // Body was not a problem document
+        }
+
+        return new SnapshotActionResult<T>(
+            false,
+            response.StatusCode == System.Net.HttpStatusCode.NotFound,
+            default,
+            detail ?? $"Server returned {(int)response.StatusCode} {response.ReasonPhrase}");
     }
 }
 

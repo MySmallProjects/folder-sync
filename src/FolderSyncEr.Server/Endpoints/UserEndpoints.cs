@@ -125,6 +125,65 @@ public static class UserEndpoints
         })
         .WithName("ChangeUserPassword");
 
+        // GET /api/users/{id}/storage
+        group.MapGet("{id:int}/storage", async (
+            [FromRoute] int id,
+            IAuthService authService,
+            CancellationToken ct) =>
+        {
+            var details = await authService.GetUserStorageDetailsAsync(id, ct);
+            if (details == null)
+            {
+                return Results.NotFound(new ProblemDetails
+                {
+                    Title = "User Not Found",
+                    Detail = "User not found.",
+                    Status = StatusCodes.Status404NotFound
+                });
+            }
+            return Results.Ok(details);
+        })
+        .WithName("GetUserStorageDetails");
+
+        // PUT /api/users/{id}/quota
+        group.MapPut("{id:int}/quota", async (
+            ClaimsPrincipal admin,
+            [FromRoute] int id,
+            [FromBody] UpdateUserQuotaRequest request,
+            IAuthService authService,
+            ILogService logService,
+            HttpContext httpContext,
+            CancellationToken ct) =>
+        {
+            var (updated, error, notFound) = await authService.UpdateUserQuotaAsync(id, request.QuotaBytes, ct);
+            if (notFound)
+            {
+                return Results.NotFound(new ProblemDetails
+                {
+                    Title = "User Not Found",
+                    Detail = error ?? "User not found.",
+                    Status = StatusCodes.Status404NotFound
+                });
+            }
+
+            if (updated == null)
+            {
+                return Results.BadRequest(new ProblemDetails
+                {
+                    Title = "Cannot Update User Quota",
+                    Detail = error ?? "Failed to update user quota.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            await logService.LogAsync(GetUserId(admin), admin.FindFirstValue("did"), "UserAdmin", null, "Success",
+                $"Updated quota for user '{updated.Username}' (Id={updated.Id}) to {(updated.QuotaBytes.HasValue ? $"{updated.QuotaBytes.Value} bytes" : "default")}",
+                httpContext.TraceIdentifier, ct);
+
+            return Results.Ok(updated);
+        })
+        .WithName("UpdateUserQuota");
+
         return app;
     }
 

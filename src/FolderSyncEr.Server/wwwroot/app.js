@@ -68,6 +68,16 @@ const createUserBtn = document.getElementById('create-user-btn');
 const refreshUsersBtn = document.getElementById('refresh-users-btn');
 const usersCountLabel = document.getElementById('users-count-label');
 const usersTableBody = document.getElementById('users-table-body');
+const userQuotaDetailsPanel = document.getElementById('user-quota-details-panel');
+const userQuotaPanelTitle = document.getElementById('user-quota-panel-title');
+const userQuotaPanelBody = document.getElementById('user-quota-panel-body');
+const closeUserQuotaBtn = document.getElementById('close-user-quota-btn');
+
+if (closeUserQuotaBtn) {
+    closeUserQuotaBtn.addEventListener('click', () => {
+        if (userQuotaDetailsPanel) userQuotaDetailsPanel.style.display = 'none';
+    });
+}
 
 // ----------------------------------------------------------------------------
 // Initialization
@@ -469,7 +479,7 @@ function hideAdminBanner() {
 
 async function fetchUsers() {
     if (!isAdminSession()) return;
-    usersTableBody.innerHTML = '<tr><td colspan="8" class="empty-state">Loading users...</td></tr>';
+    usersTableBody.innerHTML = '<tr><td colspan="9" class="empty-state">Loading users...</td></tr>';
 
     try {
         const res = await apiFetch('/api/users');
@@ -483,14 +493,14 @@ async function fetchUsers() {
         renderUsersTable();
     } catch (err) {
         if (err.message !== 'Unauthorized') {
-            usersTableBody.innerHTML = `<tr><td colspan="8" class="empty-state" style="color:#f87171;">${escapeHtml(err.message)}</td></tr>`;
+            usersTableBody.innerHTML = `<tr><td colspan="9" class="empty-state" style="color:#f87171;">${escapeHtml(err.message)}</td></tr>`;
         }
     }
 }
 
 function renderUsersTable() {
     if (!allUsers || allUsers.length === 0) {
-        usersTableBody.innerHTML = '<tr><td colspan="8" class="empty-state">No users found.</td></tr>';
+        usersTableBody.innerHTML = '<tr><td colspan="9" class="empty-state">No users found.</td></tr>';
         return;
     }
 
@@ -512,6 +522,8 @@ function renderUsersTable() {
             : '<span class="badge">User</span>';
 
         const nameStyle = u.isDeleted ? 'text-decoration: line-through; color: var(--text-muted);' : 'font-weight: 600;';
+        const quotaLabel = u.effectiveQuotaBytes != null ? formatBytes(u.effectiveQuotaBytes) : 'Unlimited';
+        const usedLabel = formatBytes(u.totalUsedSpace || 0);
 
         tr.innerHTML = `
             <td>#${u.id}</td>
@@ -519,6 +531,10 @@ function renderUsersTable() {
             <td>${roleBadgeHtml}</td>
             <td>${statusBadgeHtml}</td>
             <td><code>storage/${escapeHtml(u.username)}/</code></td>
+            <td>
+                <div style="font-weight: 600;">${escapeHtml(quotaLabel)}</div>
+                <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(usedLabel)} used</div>
+            </td>
             <td>${formatUtc(u.createdUtc)}</td>
             <td>${formatUtc(u.lastLoginUtc)}</td>
             <td id="user-actions-cell-${u.id}"></td>
@@ -527,12 +543,23 @@ function renderUsersTable() {
         usersTableBody.appendChild(tr);
 
         const actionsCell = tr.querySelector(`#user-actions-cell-${u.id}`);
-        if (isAdmin) {
-            actionsCell.innerHTML = '<span style="color: var(--text-muted); font-size: 12px;">Primary Admin (Protected)</span>';
-        } else {
-            const actionsWrap = document.createElement('div');
-            actionsWrap.className = 'user-actions';
+        const actionsWrap = document.createElement('div');
+        actionsWrap.className = 'user-actions';
 
+        const detailsBtn = document.createElement('button');
+        detailsBtn.type = 'button';
+        detailsBtn.className = 'btn sm secondary';
+        detailsBtn.textContent = '📊 Details';
+        detailsBtn.addEventListener('click', () => openUserQuotaDetails(u.id, u.username));
+        actionsWrap.appendChild(detailsBtn);
+
+        if (isAdmin) {
+            const note = document.createElement('span');
+            note.style.cssText = 'color: var(--text-muted); font-size: 12px; align-self: center;';
+            note.textContent = 'Primary Admin';
+            actionsWrap.appendChild(note);
+            actionsCell.appendChild(actionsWrap);
+        } else {
             const toggleDisableBtn = document.createElement('button');
             toggleDisableBtn.type = 'button';
             toggleDisableBtn.className = u.isDisabled ? 'btn sm success' : 'btn sm warning';
@@ -987,6 +1014,14 @@ function renderDetails(node) {
                 <span class="detail-value">${node.fileCount} (${formatBytes(node.totalSize)})</span>
             </div>
         `;
+        if (!node.path.includes('/')) {
+            html += `
+                <div class="detail-item" id="folder-snapshots-section" style="display: none;">
+                    <span class="detail-label">Snapshots</span>
+                    <div id="folder-snapshots-container" class="versions-list"></div>
+                </div>
+            `;
+        }
     } else if (dto && !node.isDeleted) {
         html += `
             <div class="detail-item" id="versions-section">
@@ -1075,6 +1110,153 @@ function renderDetails(node) {
 
     if (!node.isDirectory && dto && !node.isDeleted) {
         loadFileVersions(dto, renderToken);
+    } else if (node.isDirectory && !node.path.includes('/')) {
+        loadFolderSnapshots(node.path, renderToken);
+    }
+}
+
+async function loadFolderSnapshots(folderPath, renderToken) {
+    const section = document.getElementById('folder-snapshots-section');
+    const container = document.getElementById('folder-snapshots-container');
+    if (!section || !container) return;
+
+    try {
+        const res = await apiFetch(`/api/snapshots?folder=${encodeURIComponent(folderPath)}`);
+        if (renderToken !== detailsRenderSeq) return;
+        if (!res.ok) return;
+
+        const snapshots = await res.json();
+        if (renderToken !== detailsRenderSeq) return;
+        if (!snapshots || snapshots.length === 0) return;
+
+        section.style.display = 'flex';
+        container.innerHTML = snapshots.map(s => `
+            <div class="version-row">
+                <div style="display: flex; flex-direction: column; gap: 2px;">
+                    <span style="font-weight: 600;">${escapeHtml(s.name)}</span>
+                    <span class="version-meta">#${s.sequenceNumber} • ${formatUtc(s.createdUtc)} • ${s.fileCount} file(s) • ${formatBytes(s.logicalSizeBytes)}</span>
+                </div>
+            </div>
+        `).join('');
+    } catch {
+        // Non-fatal: omit snapshots section on error
+    }
+}
+
+async function openUserQuotaDetails(userId, username) {
+    if (!userQuotaDetailsPanel || !userQuotaPanelBody || !userQuotaPanelTitle) return;
+    userQuotaPanelTitle.textContent = `Storage & Quota Details — ${username}`;
+    userQuotaDetailsPanel.style.display = 'block';
+    userQuotaPanelBody.innerHTML = '<div class="empty-state">Loading storage breakdown...</div>';
+
+    try {
+        const res = await apiFetch(`/api/users/${userId}/storage`);
+        if (!res.ok) {
+            const msg = await extractErrorMessage(res, `Failed to load storage details (HTTP ${res.status})`);
+            throw new Error(msg);
+        }
+        const d = await res.json();
+        const quotaDisplay = d.effectiveQuotaBytes != null ? formatBytes(d.effectiveQuotaBytes) : 'Unlimited';
+        const customGb = d.quotaBytes != null ? (d.quotaBytes / (1024 * 1024 * 1024)).toFixed(2).replace(/\.00$/, '') : '';
+
+        userQuotaPanelBody.innerHTML = `
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+                <div class="detail-item">
+                    <span class="detail-label">Quota Limit</span>
+                    <span class="detail-value">${escapeHtml(quotaDisplay)}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Active Files</span>
+                    <span class="detail-value">${formatBytes(d.activeUsedSpace)}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Used by Snapshots</span>
+                    <span class="detail-value">${formatBytes(d.snapshotsUsedSpace)}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Version History</span>
+                    <span class="detail-value">${formatBytes(d.versionHistoryUsedSpace || 0)}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Trash</span>
+                    <span class="detail-value">${formatBytes(d.trashUsedSpace || 0)}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Total Disk Used</span>
+                    <span class="detail-value">${formatBytes(d.totalUsedSpace)}</span>
+                </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; border-top: 1px solid var(--border); padding-top: 12px;">
+                <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label for="edit-user-quota-input" style="font-size: 12px; color: var(--text-muted);">Set Quota Limit</label>
+                    <input type="number" id="edit-user-quota-input" min="0" step="0.1" value="${escapeHtml(customGb)}" placeholder="Leave blank for default/unlimited" style="width: 210px;">
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label for="edit-user-quota-unit" style="font-size: 12px; color: var(--text-muted);">Unit</label>
+                    <select id="edit-user-quota-unit">
+                        <option value="GB" selected>GB</option>
+                        <option value="MB">MB</option>
+                    </select>
+                </div>
+                <button type="button" id="save-user-quota-btn" class="btn sm">Save Quota</button>
+                <button type="button" id="clear-user-quota-btn" class="btn sm secondary">Clear (Default / Unlimited)</button>
+            </div>
+        `;
+
+        const inputEl = document.getElementById('edit-user-quota-input');
+        const unitEl = document.getElementById('edit-user-quota-unit');
+        const saveBtn = document.getElementById('save-user-quota-btn');
+        const clearBtn = document.getElementById('clear-user-quota-btn');
+
+        saveBtn.addEventListener('click', async () => {
+            const raw = (inputEl.value || '').trim();
+            let quotaBytes = null;
+            if (raw !== '') {
+                const num = Number(raw);
+                if (Number.isNaN(num) || num < 0) {
+                    showAdminError('Please enter a valid non-negative quota number.');
+                    return;
+                }
+                const mult = unitEl.value === 'MB' ? (1024 * 1024) : (1024 * 1024 * 1024);
+                quotaBytes = Math.round(num * mult);
+            }
+            await saveUserQuota(userId, username, quotaBytes);
+        });
+
+        clearBtn.addEventListener('click', async () => {
+            await saveUserQuota(userId, username, null);
+        });
+    } catch (err) {
+        userQuotaPanelBody.innerHTML = `<div class="empty-state" style="color:#f87171;">${escapeHtml(err.message)}</div>`;
+    }
+}
+
+async function saveUserQuota(userId, username, quotaBytes) {
+    hideAdminBanner();
+    const saveBtn = document.getElementById('save-user-quota-btn');
+    const clearBtn = document.getElementById('clear-user-quota-btn');
+    if (saveBtn) saveBtn.disabled = true;
+    if (clearBtn) clearBtn.disabled = true;
+    try {
+        const res = await apiFetch(`/api/users/${userId}/quota`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ quotaBytes })
+        });
+        if (!res.ok) {
+            const msg = await extractErrorMessage(res, `Failed to update quota (HTTP ${res.status})`);
+            throw new Error(msg);
+        }
+        showAdminSuccess(`Updated storage quota for '${username}'.`);
+        await fetchUsers();
+        await openUserQuotaDetails(userId, username);
+    } catch (err) {
+        if (err.message !== 'Unauthorized') {
+            showAdminError(err.message);
+        }
+    } finally {
+        if (saveBtn) saveBtn.disabled = false;
+        if (clearBtn) clearBtn.disabled = false;
     }
 }
 
