@@ -18,10 +18,12 @@ public partial class ExplorerItemViewModel : ViewModelBase
 
     public string Name { get; init; } = string.Empty;
     public string RelativePath { get; init; } = string.Empty;
+    public string? ServerFileId { get; init; }
     public bool IsDirectory { get; init; }
     public bool IsDeleted { get; init; }
     public bool IsServerDeleted { get; init; }
     public bool IsPendingDelete { get; init; }
+    public bool CanRestoreOrPurge => IsServerDeleted && !string.IsNullOrWhiteSpace(ServerFileId);
 
     public string SyncStatus { get; init; } = string.Empty;
     public IBrush StatusBrush { get; init; } = FallbackStatusBrush;

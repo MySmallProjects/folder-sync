@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -9,6 +10,7 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FolderSyncEr.Client.Api;
+using FolderSyncEr.Client.Platform;
 using FolderSyncEr.Client.Sync.Storage;
 using FolderSyncEr.Contracts;
 using Oire.SharpSync.Core;
@@ -24,7 +26,11 @@ public sealed record ExplorerAccountContext(
     bool IsConnected,
     bool IsLoggedIn,
     DateTime? LastSuccessfulSyncUtc,
-    Func<CancellationToken, Task<IReadOnlyList<SyncState>>>? ReadLastKnownStatesAsync = null
+    Func<CancellationToken, Task<IReadOnlyList<SyncState>>>? ReadLastKnownStatesAsync = null,
+    Func<Task>? RequestSyncAsync = null,
+    IClientActivityService? ActivityService = null,
+    string? AccountId = null,
+    string? AccountLabel = null
 );
 
 public partial class ExplorerViewModel : ViewModelBase
@@ -38,6 +44,8 @@ public partial class ExplorerViewModel : ViewModelBase
     public const string StatusConflict = "Conflict";
     public const string StatusError = "Error";
 
+    private const int MaxCopyNameAttempts = 20;
+
     private static readonly IBrush InSyncBrush = Brush.Parse("#10B981");
     private static readonly IBrush LocalNewerBrush = Brush.Parse("#3B82F6");
     private static readonly IBrush LocalOnlyBrush = Brush.Parse("#06B6D4");
@@ -47,12 +55,18 @@ public partial class ExplorerViewModel : ViewModelBase
     private static readonly IBrush ErrorBrush = Brush.Parse("#EF4444");
     private static readonly IBrush DeletedBrush = Brush.Parse("#F87171");
     private static readonly IBrush NeutralBrush = Brush.Parse("#9CA3AF");
+    private static readonly IBrush StatusSuccessBrush = Brush.Parse("#34D399");
+    private static readonly IBrush StatusErrorBrush = Brush.Parse("#F87171");
 
     private readonly Func<ExplorerAccountContext?> _getContext;
     private readonly HashSet<string> _expandedPaths = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _refreshCts;
+    private CancellationTokenSource? _statusDismissCts;
     private IndexNode? _rootIndex;
     private bool _suppressShowDeletedRefresh;
+    private Func<Task>? _pendingConfirmAction;
+
+    public TimeSpan StatusAutoDismissDelay { get; set; } = TimeSpan.FromSeconds(6);
 
     [ObservableProperty]
     private ObservableCollection<ExplorerItemViewModel> _rootItems = new();
@@ -64,9 +78,13 @@ public partial class ExplorerViewModel : ViewModelBase
     private string _selectedStatusFilter = "All";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyTrashButton))]
+    [NotifyPropertyChangedFor(nameof(CanEmptyTrash))]
     private bool _showDeleted;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyTrashButton))]
+    [NotifyPropertyChangedFor(nameof(CanEmptyTrash))]
     private bool _canShowDeleted;
 
     [ObservableProperty]
@@ -74,6 +92,38 @@ public partial class ExplorerViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isLoading;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanEmptyTrash))]
+    private bool _isBusy;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasServerDeletedItems))]
+    [NotifyPropertyChangedFor(nameof(CanEmptyTrash))]
+    private int _serverDeletedCount;
+
+    [ObservableProperty]
+    private bool _isConfirmVisible;
+
+    [ObservableProperty]
+    private string _confirmTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _confirmMessage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatusMessage))]
+    private string _statusMessage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatusBrush))]
+    private bool _isStatusError;
+
+    public bool ShowEmptyTrashButton => ShowDeleted && CanShowDeleted;
+    public bool HasServerDeletedItems => ServerDeletedCount > 0;
+    public bool CanEmptyTrash => ShowEmptyTrashButton && HasServerDeletedItems && !IsBusy;
+    public bool HasStatusMessage => !string.IsNullOrEmpty(StatusMessage);
+    public IBrush StatusBrush => IsStatusError ? StatusErrorBrush : StatusSuccessBrush;
 
     [ObservableProperty]
     private bool _isTreeEnabled;
@@ -154,6 +204,289 @@ public partial class ExplorerViewModel : ViewModelBase
         SelectedItem = null;
     }
 
+    [RelayCommand]
+    public void DismissStatusMessage()
+    {
+        CancelStatusAutoDismiss();
+        StatusMessage = string.Empty;
+    }
+
+    [RelayCommand]
+    public async Task RestoreSelectedItemAsync()
+    {
+        var item = SelectedItem;
+        if (item == null || !item.CanRestoreOrPurge || string.IsNullOrWhiteSpace(item.ServerFileId))
+        {
+            return;
+        }
+
+        var ctx = _getContext();
+        if (ctx?.Api == null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            string? targetPath = null;
+            var dateTag = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            if (LocalPathExists(ctx.SyncFolderPath, item.RelativePath))
+            {
+                targetPath = BuildCopyPath(item.RelativePath, item.IsDirectory, dateTag, 1);
+            }
+
+            var attempt = 1;
+            TrashActionResult<RestoreResponse> result;
+            while (true)
+            {
+                if (targetPath != null && LocalPathExists(ctx.SyncFolderPath, targetPath) && attempt < MaxCopyNameAttempts)
+                {
+                    attempt++;
+                    targetPath = BuildCopyPath(item.RelativePath, item.IsDirectory, dateTag, attempt);
+                    continue;
+                }
+
+                result = await ctx.Api.RestoreDeletedItemAsync(item.ServerFileId, targetPath);
+
+                if (result.IsConflict && targetPath != null && attempt < MaxCopyNameAttempts)
+                {
+                    attempt++;
+                    targetPath = BuildCopyPath(item.RelativePath, item.IsDirectory, dateTag, attempt);
+                    continue;
+                }
+
+                break;
+            }
+
+            if (!result.IsSuccess || result.Value == null)
+            {
+                SetStatus($"Restore failed for '{item.RelativePath}': {result.ErrorMessage}", isError: true);
+                return;
+            }
+
+            var restoredPath = result.Value.Path;
+            var countText = result.Value.RestoredCount > 1 ? $" ({result.Value.RestoredCount} items)" : string.Empty;
+            SetStatus(targetPath == null
+                ? $"Restored '{restoredPath}'{countText}. It will reappear in your sync folder shortly."
+                : $"'{item.RelativePath}' already exists locally, so it was restored as '{restoredPath}'{countText}.",
+                isError: false);
+
+            LogScopedActivity(ctx, $"Restored {Path.GetFileName(restoredPath)}", "File");
+
+            await RefreshAsync();
+
+            if (ctx.RequestSyncAsync != null)
+            {
+                try
+                {
+                    await ctx.RequestSyncAsync();
+                }
+                catch
+                {
+                    // Background sync will pick it up later
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Restore failed for '{item.RelativePath}': {ex.Message}", isError: true);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    public void RequestPurgeSelectedItem()
+    {
+        var item = SelectedItem;
+        if (item == null || !item.CanRestoreOrPurge || string.IsNullOrWhiteSpace(item.ServerFileId))
+        {
+            return;
+        }
+
+        var what = item.IsDirectory
+            ? $"the folder '{item.RelativePath}'" + (item.FolderFileCount > 0 ? $" and its deleted contents" : string.Empty)
+            : $"'{item.RelativePath}'";
+
+        ShowConfirm(
+            "Delete forever?",
+            $"This permanently deletes {what} from the server, including all stored versions. This cannot be undone.",
+            async () =>
+            {
+                var ctx = _getContext();
+                if (ctx?.Api == null) return;
+
+                var result = await ctx.Api.PurgeDeletedItemAsync(item.ServerFileId);
+                if (result.IsSuccess && result.Value != null)
+                {
+                    SetStatus($"Permanently deleted '{item.RelativePath}' ({ExplorerItemViewModel.FormatBytes(result.Value.FreedBytes)} freed).", isError: false);
+                    LogScopedActivity(ctx, $"You deleted {item.Name} forever", "File");
+                    CloseInspector();
+                }
+                else
+                {
+                    SetStatus($"Could not delete '{item.RelativePath}': {result.ErrorMessage}", isError: true);
+                }
+
+                await RefreshAsync();
+            });
+    }
+
+    [RelayCommand]
+    public void RequestEmptyTrash()
+    {
+        if (!CanEmptyTrash)
+        {
+            return;
+        }
+
+        ShowConfirm(
+            "Empty trash?",
+            $"This permanently deletes all {ServerDeletedCount} deleted item(s) from the server, including all stored versions. This cannot be undone.",
+            async () =>
+            {
+                var ctx = _getContext();
+                if (ctx?.Api == null) return;
+
+                var result = await ctx.Api.EmptyTrashAsync();
+                SetStatus($"Trash emptied: {result.PurgedCount} item(s) permanently deleted ({ExplorerItemViewModel.FormatBytes(result.FreedBytes)} freed).", isError: false);
+                LogScopedActivity(ctx, "Trash emptied", "File");
+
+                if (SelectedItem?.IsServerDeleted == true)
+                {
+                    CloseInspector();
+                }
+
+                await RefreshAsync();
+            });
+    }
+
+    [RelayCommand]
+    public async Task ConfirmYesAsync()
+    {
+        var action = _pendingConfirmAction;
+        IsConfirmVisible = false;
+        _pendingConfirmAction = null;
+        if (action == null)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Operation failed: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    public void ConfirmNo()
+    {
+        IsConfirmVisible = false;
+        _pendingConfirmAction = null;
+    }
+
+    private void ShowConfirm(string title, string message, Func<Task> onConfirm)
+    {
+        ConfirmTitle = title;
+        ConfirmMessage = message;
+        _pendingConfirmAction = onConfirm;
+        IsConfirmVisible = true;
+    }
+
+    private void SetStatus(string message, bool isError)
+    {
+        CancelStatusAutoDismiss();
+        IsStatusError = isError;
+        StatusMessage = message;
+
+        if (!string.IsNullOrEmpty(message) && StatusAutoDismissDelay > TimeSpan.Zero)
+        {
+            var cts = new CancellationTokenSource();
+            _statusDismissCts = cts;
+            var delay = StatusAutoDismissDelay;
+            _ = AutoDismissStatusAfterDelayAsync(cts, delay);
+        }
+    }
+
+    private async Task AutoDismissStatusAfterDelayAsync(CancellationTokenSource cts, TimeSpan delay)
+    {
+        try
+        {
+            await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ReferenceEquals(_statusDismissCts, cts) && !cts.IsCancellationRequested)
+                {
+                    StatusMessage = string.Empty;
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void CancelStatusAutoDismiss()
+    {
+        try
+        {
+            _statusDismissCts?.Cancel();
+            _statusDismissCts?.Dispose();
+        }
+        catch
+        {
+        }
+        _statusDismissCts = null;
+    }
+
+    private static void LogScopedActivity(ExplorerAccountContext ctx, string message, string category)
+    {
+        ctx.ActivityService?.LogActivity(message, category, accountId: ctx.AccountId, accountLabel: ctx.AccountLabel);
+    }
+
+    private static bool LocalPathExists(string? syncFolder, string relPath)
+    {
+        if (string.IsNullOrWhiteSpace(syncFolder)) return false;
+        var full = Path.Combine(syncFolder, relPath.Replace('/', Path.DirectorySeparatorChar));
+        return File.Exists(full) || Directory.Exists(full);
+    }
+
+    internal static string BuildCopyPath(string originalPath, bool isDirectory, string dateTag, int attempt)
+    {
+        var slash = originalPath.LastIndexOf('/');
+        var dir = slash >= 0 ? originalPath[..(slash + 1)] : string.Empty;
+        var name = slash >= 0 ? originalPath[(slash + 1)..] : originalPath;
+
+        var suffix = attempt <= 1
+            ? $" (restored {dateTag})"
+            : $" (restored {dateTag} {attempt})";
+
+        if (isDirectory)
+        {
+            return dir + name + suffix;
+        }
+
+        var dot = name.LastIndexOf('.');
+        if (dot > 0)
+        {
+            return dir + name[..dot] + suffix + name[dot..];
+        }
+        return dir + name + suffix;
+    }
+
     public void MarkDirty()
     {
         IsDirty = true;
@@ -170,6 +503,7 @@ public partial class ExplorerViewModel : ViewModelBase
     public void Clear()
     {
         CancelInFlightRefresh();
+        CancelStatusAutoDismiss();
         _rootIndex = null;
         _expandedPaths.Clear();
         IsDirty = false;
@@ -179,6 +513,10 @@ public partial class ExplorerViewModel : ViewModelBase
         IsTreeEnabled = false;
         IsEmpty = false;
         AreAllFilesInSync = false;
+        ServerDeletedCount = 0;
+        IsConfirmVisible = false;
+        _pendingConfirmAction = null;
+        StatusMessage = string.Empty;
         ShowOfflineBanner = false;
         OfflineBannerText = string.Empty;
         SummaryText = string.Empty;
@@ -188,9 +526,14 @@ public partial class ExplorerViewModel : ViewModelBase
 
     public void ResetForAccountSwitch()
     {
+        CancelStatusAutoDismiss();
         _expandedPaths.Clear();
         SelectedItem = null;
         IsInspectorOpen = false;
+        IsConfirmVisible = false;
+        _pendingConfirmAction = null;
+        StatusMessage = string.Empty;
+        ServerDeletedCount = 0;
         _rootIndex = null;
         IsDirty = true;
     }
@@ -349,6 +692,7 @@ public partial class ExplorerViewModel : ViewModelBase
                 _rootIndex = rootIndex;
                 IsDirty = false;
                 AreAllFilesInSync = allInSync;
+                ServerDeletedCount = remoteDeletedItems.Count;
                 ShowOfflineBanner = isOffline;
                 OfflineBannerText = bannerText;
                 if (isOffline)
@@ -658,6 +1002,7 @@ public partial class ExplorerViewModel : ViewModelBase
 
             if (hasRemote && remote != null)
             {
+                node.ServerFileId = remote.Id;
                 node.ServerExists = true;
                 node.ServerSize = remote.Size;
                 node.ServerModifiedUtc = remote.LastModifiedUtc;
@@ -691,13 +1036,15 @@ public partial class ExplorerViewModel : ViewModelBase
         {
             foreach (var (delPath, delDto) in remoteDeletedItems)
             {
-                // Don't overwrite an active local/remote item at the same path
-                if (allFilePaths.Contains(delPath) || localDirs.Contains(delPath) || remoteActiveDirs.ContainsKey(delPath))
-                {
-                    continue;
-                }
+                var hasActiveCollision = allFilePaths.Contains(delPath) ||
+                                         localDirs.Contains(delPath) ||
+                                         remoteActiveDirs.ContainsKey(delPath);
 
-                var node = EnsurePath(root, delPath, isDirectory: delDto.IsDirectory);
+                var node = hasActiveCollision
+                    ? EnsureDeletedSiblingPath(root, delPath, isDirectory: delDto.IsDirectory)
+                    : EnsurePath(root, delPath, isDirectory: delDto.IsDirectory);
+
+                node.ServerFileId = delDto.Id;
                 node.IsDeleted = true;
                 node.IsServerDeleted = true;
                 node.ServerExists = true;
@@ -708,7 +1055,9 @@ public partial class ExplorerViewModel : ViewModelBase
                 node.UploadedAtUtc = delDto.UploadedAtUtc;
                 node.UploadedByDeviceId = delDto.UploadedByDeviceId;
                 node.SyncStatus = StatusDeleted;
-                node.StatusToolTip = "Soft-deleted on server (in Trash)";
+                node.StatusToolTip = hasActiveCollision
+                    ? "Soft-deleted on server (in Trash — another item exists at this path; restoring will save as a copy)"
+                    : "Soft-deleted on server (in Trash)";
             }
         }
 
@@ -979,6 +1328,45 @@ public partial class ExplorerViewModel : ViewModelBase
         return current;
     }
 
+    private static IndexNode EnsureDeletedSiblingPath(IndexNode root, string relativePath, bool isDirectory)
+    {
+        var parts = relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+        var currentPath = string.Empty;
+
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            var part = parts[i];
+            currentPath = string.IsNullOrEmpty(currentPath) ? part : $"{currentPath}/{part}";
+            if (!current.Children.TryGetValue(part, out var next))
+            {
+                next = new IndexNode
+                {
+                    Name = part,
+                    RelativePath = currentPath,
+                    IsDirectory = true
+                };
+                current.Children[part] = next;
+            }
+            current = next;
+        }
+
+        var leafName = parts[^1];
+        var leafKey = $"{leafName}\0deleted";
+        if (!current.Children.TryGetValue(leafKey, out var deletedNode))
+        {
+            deletedNode = new IndexNode
+            {
+                Name = leafName,
+                RelativePath = relativePath,
+                IsDirectory = isDirectory
+            };
+            current.Children[leafKey] = deletedNode;
+        }
+
+        return deletedNode;
+    }
+
     private void RebuildVisibleTree(string? reselectPath = null)
     {
         if (_rootIndex == null)
@@ -1046,6 +1434,7 @@ public partial class ExplorerViewModel : ViewModelBase
         {
             Name = node.Name,
             RelativePath = node.RelativePath,
+            ServerFileId = node.ServerFileId,
             IsDirectory = node.IsDirectory,
             IsDeleted = node.IsDeleted,
             IsServerDeleted = node.IsServerDeleted,
@@ -1257,6 +1646,7 @@ public partial class ExplorerViewModel : ViewModelBase
     {
         public string Name { get; set; } = string.Empty;
         public string RelativePath { get; set; } = string.Empty;
+        public string? ServerFileId { get; set; }
         public bool IsDirectory { get; set; }
         public bool IsDeleted { get; set; }
         public bool IsServerDeleted { get; set; }

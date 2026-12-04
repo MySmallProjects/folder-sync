@@ -593,94 +593,6 @@ public class Phase4ViewModelTests
     }
 
     [Fact]
-    public async Task DeletedFilesViewModel_RestoresAsCopy_WhenOriginalPathExistsLocally()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), "FolderSyncEr_Trash_UI_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-
-        try
-        {
-            var api = new FakeFileSyncApi();
-            api.MockDeletedItems.Add(new DeletedItemDto("del-1", "notes/report.txt", false, 512, 2, DateTime.UtcNow, DateTime.UtcNow, 0, 0));
-            api.MockDeletedItems.Add(new DeletedItemDto("del-2", "notes/clean.txt", false, 256, 2, DateTime.UtcNow, DateTime.UtcNow, 0, 0));
-
-            // Create a local file at "notes/report.txt" so restore must pick a copy name
-            Directory.CreateDirectory(Path.Combine(tempDir, "notes"));
-            await File.WriteAllTextAsync(Path.Combine(tempDir, "notes", "report.txt"), "new local report");
-
-            int syncTriggered = 0;
-            var vm = new DeletedFilesViewModel(api, () => tempDir, () =>
-            {
-                syncTriggered++;
-                return Task.CompletedTask;
-            });
-
-            await vm.RefreshCommand.ExecuteAsync(null);
-            Assert.Equal(2, vm.Items.Count);
-
-            // 1. Restore "notes/report.txt" -> should restore as "notes/report (restored yyyy-MM-dd).txt"
-            var reportItem = vm.Items.First(i => i.Id == "del-1");
-            await reportItem.RestoreCommand.ExecuteAsync(null);
-
-            Assert.Single(api.RestoreCalls);
-            Assert.Equal("del-1", api.RestoreCalls[0].Id);
-            Assert.NotNull(api.RestoreCalls[0].TargetPath);
-            Assert.StartsWith("notes/report (restored ", api.RestoreCalls[0].TargetPath);
-            Assert.EndsWith(").txt", api.RestoreCalls[0].TargetPath);
-            Assert.Equal(1, syncTriggered);
-
-            // 2. Restore "notes/clean.txt" (no local collision) -> should restore at original path (TargetPath == null)
-            var cleanItem = vm.Items.First(i => i.Id == "del-2");
-            await cleanItem.RestoreCommand.ExecuteAsync(null);
-
-            Assert.Equal(2, api.RestoreCalls.Count);
-            Assert.Equal("del-2", api.RestoreCalls[1].Id);
-            Assert.Null(api.RestoreCalls[1].TargetPath);
-            Assert.Equal(2, syncTriggered);
-            Assert.Empty(vm.Items);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task DeletedFilesViewModel_PurgeAndEmptyTrash_RequireConfirmation()
-    {
-        var api = new FakeFileSyncApi();
-        api.MockDeletedItems.Add(new DeletedItemDto("del-1", "a.txt", false, 100, 2, DateTime.UtcNow, DateTime.UtcNow, 0, 0));
-        api.MockDeletedItems.Add(new DeletedItemDto("del-2", "b.txt", false, 200, 2, DateTime.UtcNow, DateTime.UtcNow, 0, 0));
-
-        var vm = new DeletedFilesViewModel(api, () => null, () => Task.CompletedTask);
-        await vm.RefreshCommand.ExecuteAsync(null);
-        Assert.Equal(2, vm.Items.Count);
-
-        // Request per-item purge -> shows confirmation without deleting yet
-        vm.Items[0].PurgeCommand.Execute(null);
-        Assert.True(vm.IsConfirmVisible);
-        Assert.Equal(2, api.MockDeletedItems.Count);
-
-        // Cancel confirmation -> nothing deleted
-        vm.ConfirmNoCommand.Execute(null);
-        Assert.False(vm.IsConfirmVisible);
-        Assert.Equal(2, api.MockDeletedItems.Count);
-
-        // Request per-item purge again and confirm -> deletes 1 item
-        vm.Items[0].PurgeCommand.Execute(null);
-        await vm.ConfirmYesCommand.ExecuteAsync(null);
-        Assert.False(vm.IsConfirmVisible);
-        Assert.Single(vm.Items);
-
-        // Request Empty Trash and confirm -> deletes all remaining items
-        vm.EmptyTrashCommand.Execute(null);
-        Assert.True(vm.IsConfirmVisible);
-        await vm.ConfirmYesCommand.ExecuteAsync(null);
-        Assert.Empty(vm.Items);
-        Assert.True(vm.IsEmpty);
-    }
-
-    [Fact]
     public async Task MainWindowViewModel_TrayIconState_ReflectsConnectionAndSyncStatus()
     {
         var tempSyncFolder = Path.Combine(Path.GetTempPath(), $"FolderSyncEr_Tray_{Guid.NewGuid():N}");
@@ -1078,16 +990,13 @@ public class Phase4ViewModelTests
         using var mainVm = new MainWindowViewModel(store, api, connVm, loginVm, folderVm);
 
         loginVm.IsLoggedIn = true;
-        await mainVm.DeletedFiles.RefreshAsync();
         await mainVm.Logs.RefreshAsync();
 
-        Assert.NotEmpty(mainVm.DeletedFiles.Items);
         Assert.NotEmpty(mainVm.Logs.Logs);
 
         await loginVm.LogoutCommand.ExecuteAsync(null);
 
         Assert.False(loginVm.IsLoggedIn);
-        Assert.Empty(mainVm.DeletedFiles.Items);
         Assert.Empty(mainVm.Logs.Logs);
     }
 
@@ -1128,17 +1037,14 @@ public class Phase4ViewModelTests
 
             Assert.False(string.IsNullOrWhiteSpace(vm.ExecutablePath));
             Assert.True(vm.ShowExplorerTab);
-            Assert.True(vm.ShowDeletedTab);
             Assert.True(vm.ShowServerLogsTab);
 
-            // Hide Deleted and Server Logs
-            vm.ShowDeletedTab = false;
+            // Hide Server Logs
             vm.ShowServerLogsTab = false;
             await vm.PersistCurrentSettingsAsync();
 
             var saved = await settingsMgr.LoadSettingsAsync();
             Assert.True(saved.ShowExplorerTab);
-            Assert.False(saved.ShowDeletedTab);
             Assert.False(saved.ShowServerLogsTab);
         }
         finally

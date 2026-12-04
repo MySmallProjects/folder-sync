@@ -46,6 +46,9 @@ public class ExplorerViewModelTests : IDisposable
         public List<FileDto> RemoteFiles { get; set; } = new();
         public bool ThrowOnList { get; set; }
         public int ListCallCount { get; private set; }
+        public List<(string Id, string? TargetPath)> RestoreCalls { get; } = new();
+        public List<string> PurgeCalls { get; } = new();
+        public int EmptyTrashCalls { get; private set; }
 
         public Task<ApiConnectionStatus> CheckConnectionAsync(CancellationToken ct = default) =>
             Task.FromResult(new ApiConnectionStatus(true, "ok", "1.0", DateTime.UtcNow, 1, null));
@@ -87,9 +90,32 @@ public class ExplorerViewModelTests : IDisposable
         public Task<StorageInfoDto> GetStorageInfoAsync(CancellationToken ct = default) => Task.FromResult(new StorageInfoDto(1000, 100, null));
         public Task<Stream> ExportFolderZipAsync(CancellationToken ct = default) => throw new NotImplementedException();
         public Task<IReadOnlyList<DeletedItemDto>> ListDeletedItemsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<DeletedItemDto>>(Array.Empty<DeletedItemDto>());
-        public Task<TrashActionResult<RestoreResponse>> RestoreDeletedItemAsync(string id, string? targetPath = null, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<TrashActionResult<PurgeResponse>> PurgeDeletedItemAsync(string id, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<PurgeResponse> EmptyTrashAsync(CancellationToken ct = default) => Task.FromResult(new PurgeResponse(0, 0));
+        public Task<TrashActionResult<RestoreResponse>> RestoreDeletedItemAsync(string id, string? targetPath = null, CancellationToken ct = default)
+        {
+            RestoreCalls.Add((id, targetPath));
+            var item = RemoteFiles.FirstOrDefault(f => f.Id == id);
+            var restoredPath = targetPath ?? item?.Path ?? "restored.txt";
+            if (item != null)
+            {
+                RemoteFiles.Remove(item);
+                RemoteFiles.Add(item with { Path = restoredPath, IsDeleted = false });
+            }
+            return Task.FromResult(new TrashActionResult<RestoreResponse>(true, false, false, new RestoreResponse(restoredPath, 1), null));
+        }
+
+        public Task<TrashActionResult<PurgeResponse>> PurgeDeletedItemAsync(string id, CancellationToken ct = default)
+        {
+            PurgeCalls.Add(id);
+            RemoteFiles.RemoveAll(f => f.Id == id);
+            return Task.FromResult(new TrashActionResult<PurgeResponse>(true, false, false, new PurgeResponse(1, 2048), null));
+        }
+
+        public Task<PurgeResponse> EmptyTrashAsync(CancellationToken ct = default)
+        {
+            EmptyTrashCalls++;
+            var removed = RemoteFiles.RemoveAll(f => f.IsDeleted);
+            return Task.FromResult(new PurgeResponse(removed, removed * 1024L));
+        }
         public Task<PagedResult<ActivityLogDto>> GetLogsAsync(int page = 1, int pageSize = 50, string? action = null, string? result = null, string? path = null, DateTime? fromUtc = null, DateTime? toUtc = null, CancellationToken ct = default) =>
             Task.FromResult(new PagedResult<ActivityLogDto>(Array.Empty<ActivityLogDto>(), page, pageSize, 0));
     }
@@ -387,6 +413,133 @@ public class ExplorerViewModelTests : IDisposable
         vm.CloseInspectorCommand.Execute(null);
         Assert.False(vm.IsInspectorOpen);
         Assert.Null(vm.SelectedItem);
+    }
+
+    [Fact]
+    public async Task TrashActions_RestoreWithCollision_Purge_AndContextualEmptyTrash_WorkInExplorer()
+    {
+        // Active local file shares the same path as a server-deleted tombstone
+        var activePath = Path.Combine(_tempDir, "notes.txt");
+        File.WriteAllText(activePath, "new local notes");
+        var mtime = File.GetLastWriteTimeUtc(activePath);
+
+        var api = new StubExplorerApi
+        {
+            RemoteFiles =
+            {
+                new FileDto("active-1", "notes.txt", false, new FileInfo(activePath).Length, "h1", 2, mtime, mtime, "dev-1", false, 2),
+                new FileDto("del-1", "notes.txt", false, 100, "h0", 1, mtime.AddMinutes(-10), mtime.AddMinutes(-10), "dev-1", true, 1),
+                new FileDto("del-2", "old-report.pdf", false, 2048, "h2", 3, mtime.AddMinutes(-5), mtime.AddMinutes(-5), "dev-1", true, 3),
+                new FileDto("del-3", "extra.txt", false, 512, "h3", 1, mtime.AddMinutes(-3), mtime.AddMinutes(-3), "dev-1", true, 4)
+            }
+        };
+
+        var syncCalls = 0;
+        var activities = new ClientActivityService();
+        var vm = new ExplorerViewModel(() => new ExplorerAccountContext(
+            Api: api,
+            SyncFolderPath: _tempDir,
+            IsEnabled: true,
+            IsPaused: false,
+            IsConnected: true,
+            IsLoggedIn: true,
+            LastSuccessfulSyncUtc: mtime,
+            RequestSyncAsync: () => { syncCalls++; return Task.CompletedTask; },
+            ActivityService: activities,
+            AccountId: "acc-1",
+            AccountLabel: "Work"));
+
+        // 1. ShowDeleted unchecked -> Empty Trash button hidden
+        await vm.RefreshAsync();
+        Assert.False(vm.ShowEmptyTrashButton);
+        Assert.False(vm.CanEmptyTrash);
+
+        // 2. Check ShowDeleted -> Empty Trash button visible & enabled; colliding deleted tombstone appears alongside active file
+        vm.ShowDeleted = true;
+        await vm.RefreshAsync();
+        Assert.True(vm.ShowEmptyTrashButton);
+        Assert.True(vm.CanEmptyTrash);
+        Assert.Equal(3, vm.ServerDeletedCount);
+
+        var deletedNotes = vm.RootItems.FirstOrDefault(i => i.Name == "notes.txt" && i.IsServerDeleted);
+        Assert.NotNull(deletedNotes);
+        Assert.True(deletedNotes!.CanRestoreOrPurge);
+
+        // 3. Restore colliding tombstone -> restored as a dated copy + triggers sync + logs activity
+        vm.SelectedItem = deletedNotes;
+        await vm.RestoreSelectedItemCommand.ExecuteAsync(null);
+
+        Assert.Single(api.RestoreCalls);
+        Assert.Equal("del-1", api.RestoreCalls[0].Id);
+        Assert.NotNull(api.RestoreCalls[0].TargetPath);
+        Assert.Contains("(restored ", api.RestoreCalls[0].TargetPath!, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(".txt", api.RestoreCalls[0].TargetPath!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, syncCalls);
+        Assert.True(vm.HasStatusMessage);
+        Assert.False(vm.IsStatusError);
+        Assert.Contains(activities.GetActivities(), a => a.Activity.StartsWith("Restored ", StringComparison.Ordinal));
+
+        // 4. Delete forever (Purge) with confirmation banner
+        var oldReport = vm.RootItems.First(i => i.Name == "old-report.pdf" && i.IsServerDeleted);
+        vm.SelectedItem = oldReport;
+        vm.RequestPurgeSelectedItemCommand.Execute(null);
+        Assert.True(vm.IsConfirmVisible);
+        Assert.Equal("Delete forever?", vm.ConfirmTitle);
+
+        await vm.ConfirmYesCommand.ExecuteAsync(null);
+        Assert.False(vm.IsConfirmVisible);
+        Assert.Single(api.PurgeCalls);
+        Assert.Equal("del-2", api.PurgeCalls[0]);
+        Assert.False(vm.IsInspectorOpen);
+        Assert.Equal(1, vm.ServerDeletedCount);
+
+        // 5. Empty Trash with confirmation banner
+        vm.RequestEmptyTrashCommand.Execute(null);
+        Assert.True(vm.IsConfirmVisible);
+        Assert.Equal("Empty trash?", vm.ConfirmTitle);
+
+        await vm.ConfirmYesCommand.ExecuteAsync(null);
+        Assert.Equal(1, api.EmptyTrashCalls);
+        Assert.Equal(0, vm.ServerDeletedCount);
+        Assert.False(vm.CanEmptyTrash);
+        Assert.Contains(activities.GetActivities(), a => a.Activity == "Trash emptied");
+    }
+
+    [Fact]
+    public async Task StatusMessage_AutoDismissesAfterDelay()
+    {
+        var mtime = DateTime.UtcNow;
+        var api = new StubExplorerApi
+        {
+            RemoteFiles =
+            {
+                new FileDto("del-1", "gone.txt", false, 10, "h1", 1, mtime, mtime, "dev-1", true, 1)
+            }
+        };
+
+        var vm = new ExplorerViewModel(() => new ExplorerAccountContext(
+            Api: api,
+            SyncFolderPath: _tempDir,
+            IsEnabled: true,
+            IsPaused: false,
+            IsConnected: true,
+            IsLoggedIn: true,
+            LastSuccessfulSyncUtc: mtime))
+        {
+            StatusAutoDismissDelay = TimeSpan.FromMilliseconds(80)
+        };
+
+        vm.ShowDeleted = true;
+        await vm.RefreshAsync();
+
+        vm.SelectedItem = Assert.Single(vm.RootItems);
+        await vm.RestoreSelectedItemCommand.ExecuteAsync(null);
+
+        Assert.True(vm.HasStatusMessage);
+
+        await Task.Delay(250);
+        Assert.False(vm.HasStatusMessage);
+        Assert.Equal(string.Empty, vm.StatusMessage);
     }
 
     [Fact]

@@ -74,20 +74,12 @@ public partial class SettingsViewModel : ViewModelBase
     private bool _showExplorerTab = true;
 
     [ObservableProperty]
-    private bool _showDeletedTab = true;
-
-    [ObservableProperty]
     private bool _showServerLogsTab = true;
 
     [ObservableProperty]
     private bool _showNotesTab = true;
 
     partial void OnShowExplorerTabChanged(bool value)
-    {
-        if (IsInitialized) _ = PersistCurrentSettingsAsync();
-    }
-
-    partial void OnShowDeletedTabChanged(bool value)
     {
         if (IsInitialized) _ = PersistCurrentSettingsAsync();
     }
@@ -428,7 +420,6 @@ public partial class SettingsViewModel : ViewModelBase
             settings.StartMinimized = StartMinimized;
             settings.StartOnSystemStartup = StartOnSystemStartup;
             settings.ShowExplorerTab = ShowExplorerTab;
-            settings.ShowDeletedTab = ShowDeletedTab;
             settings.ShowServerLogsTab = ShowServerLogsTab;
             settings.ShowNotesTab = ShowNotesTab;
             settings.LastUpdatedUtc = DateTime.UtcNow;

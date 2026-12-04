@@ -64,7 +64,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public BackoffRetryPolicy BackoffPolicy => SelectedAccount?.BackoffPolicy ?? _fallbackBackoffPolicy;
 
     public ExplorerViewModel Explorer { get; }
-    public DeletedFilesViewModel DeletedFiles { get; }
     public ActivitiesViewModel Activities { get; }
     public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
@@ -76,14 +75,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private int _selectedTabIndex;
 
-    // Tab order in MainWindow.axaml: Activities | Explorer | Deleted | Server Logs | Settings | Accounts | Notes
+    // Tab order in MainWindow.axaml: Activities | Explorer | Server Logs | Settings | Accounts | Notes
     public const int ActivitiesTabIndex = 0;
     public const int ExplorerTabIndex = 1;
-    public const int DeletedFilesTabIndex = 2;
-    public const int LogsTabIndex = 3;
-    public const int SettingsTabIndex = 4;
-    public const int AccountTabIndex = 5;
-    public const int NotesTabIndex = 6;
+    public const int LogsTabIndex = 2;
+    public const int SettingsTabIndex = 3;
+    public const int AccountTabIndex = 4;
+    public const int NotesTabIndex = 5;
 
     partial void OnSelectedAccountChanged(AccountViewModel? value)
     {
@@ -108,10 +106,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (value == ExplorerTabIndex)
         {
             _ = Explorer.RefreshIfDirtyAsync();
-        }
-        else if (value == DeletedFilesTabIndex && SelectedAccount?.Login.IsLoggedIn == true)
-        {
-            _ = DeletedFiles.RefreshAsync();
         }
         else if (value == ActivitiesTabIndex)
         {
@@ -348,15 +342,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 LastSuccessfulSyncUtc: acct.LastSuccessfulSyncUtc,
                 ReadLastKnownStatesAsync: ct => acct.Coordinator != null
                     ? acct.Coordinator.GetLastKnownSyncStatesAsync(ct)
-                    : SyncStateSnapshotReader.ReadFromFolderAsync(acct.Folder.SelectedFolderPath, ct));
+                    : SyncStateSnapshotReader.ReadFromFolderAsync(acct.Folder.SelectedFolderPath, ct),
+                RequestSyncAsync: () => acct.SyncNowAsync(),
+                ActivityService: ActivityService,
+                AccountId: acct.Id,
+                AccountLabel: acct.DisplayName);
         });
-
-        DeletedFiles = new DeletedFilesViewModel(
-            () => SelectedAccount?.Api,
-            () => SelectedAccount?.Folder.SelectedFolderPath,
-            () => SelectedAccount != null ? SelectedAccount.SyncNowAsync() : Task.CompletedTask,
-            ActivityService,
-            () => SelectedAccount != null ? (SelectedAccount.Id, SelectedAccount.DisplayName) : (null, null));
 
         Logs = new LogsViewModel(
             () => Accounts.Select(a => new ServerLogSource(
@@ -499,10 +490,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 SelectedTabIndex = ActivitiesTabIndex;
             }
-            else if (e.PropertyName == nameof(Settings.ShowDeletedTab) && SelectedTabIndex == DeletedFilesTabIndex && !Settings.ShowDeletedTab)
-            {
-                SelectedTabIndex = ActivitiesTabIndex;
-            }
             else if (e.PropertyName == nameof(Settings.ShowServerLogsTab) && SelectedTabIndex == LogsTabIndex && !Settings.ShowServerLogsTab)
             {
                 SelectedTabIndex = SettingsTabIndex;
@@ -613,7 +600,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
                 if (!account.Login.IsLoggedIn)
                 {
-                    DeletedFiles.Clear();
                     if (!Accounts.Any(a => a.Login.IsLoggedIn) ||
                         string.Equals(Logs.SelectedAccountFilter?.AccountId, account.Id, StringComparison.OrdinalIgnoreCase))
                     {
@@ -662,10 +648,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
             if (ReferenceEquals(account, SelectedAccount) && account.Login.IsLoggedIn)
             {
-                if (SelectedTabIndex == DeletedFilesTabIndex)
-                {
-                    _ = DeletedFiles.RefreshAsync();
-                }
                 _ = Notes.RefreshFromDiskAsync();
             }
 
@@ -745,7 +727,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (acct == null)
         {
             Explorer.Clear();
-            DeletedFiles.Clear();
             await Notes.LoadAsync();
             return;
         }
@@ -757,18 +738,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         else
         {
             Explorer.MarkDirty();
-        }
-
-        if (acct.Login.IsLoggedIn && acct.Folder.IsFolderSelected)
-        {
-            if (SelectedTabIndex == DeletedFilesTabIndex)
-            {
-                await DeletedFiles.RefreshAsync();
-            }
-        }
-        else
-        {
-            DeletedFiles.Clear();
         }
 
         if (SelectedTabIndex == AccountTabIndex && acct.Login.IsLoggedIn)
@@ -800,7 +769,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 Settings.SyncAutoStartState(appSettings.StartOnSystemStartup);
                 Settings.AllowUntrustedCertificates = appSettings.AllowUntrustedCertificates;
                 Settings.ShowExplorerTab = appSettings.ShowExplorerTab;
-                Settings.ShowDeletedTab = appSettings.ShowDeletedTab;
                 Settings.ShowServerLogsTab = appSettings.ShowServerLogsTab;
                 Settings.ShowNotesTab = appSettings.ShowNotesTab;
                 if (Enum.TryParse<ConflictPolicy>(appSettings.ConflictPolicy, out var pol))
